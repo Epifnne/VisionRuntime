@@ -6,7 +6,7 @@ VisionRuntime 是一个面向工业视觉模型部署的 C++20 SDK。模型训�
 
 首要目标：
 
-- 在 CMake 配置期显式绑定相机 SDK 和推理平台族，只编译、链接所选厂商适配器，并生成业务代码使用的构建 Profile。
+- 在 CMake 配置期显式绑定相机 SDK 并生成构建 Profile；推理后端作为独立插件按需构建，由 deployment 在运行时显式选择已交付插件。
 - 使用一套后端无关 API 支持 OpenVINO、TensorRT、ONNX Runtime 及 NPU 后端；首个平台族为 OpenVINO Intel，覆盖 CPU、GPU 和 NPU。
 - 首个相机 SDK 为海康机器人 MVS；具体相机型号、序列号、曝光和触发参数仍在运行时配置并按编译期能力约束校验。
 - 前后处理可组合、可替换，并允许业务工程通过 C++ 实现自定义节点。
@@ -65,6 +65,7 @@ Runtime/
 │  ├─ postprocess/   # 后处理节点接口与标准任务实现
 │  ├─ pipeline/      # 线性流水线、构建器和运行时门面
 │  ├─ executor/      # 任务调度、线程和执行器接口
+│  ├─ graph/         # 类型化 DAG 定义、计算绑定与节点级执行器
 │  ├─ config/        # 模型清单、部署配置、校验和对象构造
 │  ├─ runtime/       # RuntimeFactory 与 RuntimeSession 全局生命周期
 │  ├─ camera/        # 文件夹图像源、图像源抽象及海康 MVS 适配器
@@ -103,10 +104,9 @@ Samples/
 - `Frame`：`TensorBuffer` 上的 move-only 图像视图，包含宽高、像素格式、行步长和采集元数据。
 - `FrameMetadata`：序列号、采集时间和可选硬件时间戳。
 - `TransformContext`：原图尺寸、网络尺寸、缩放、裁剪和填充信息。
-- 强类型任务结果：分类、检测、异常、OCR 和关键点。
-- `VisionResult`：标准任务结果的 `std::variant` 容器。
+- 已实现 `AnomalyResult`；分类、检测、OCR、关键点及 `VisionResult` 标准结果扩展仍属规划，不能把占位头文件视为已实现。
 
-`TransformContext` 随前处理结果传递，后处理依靠它把检测框、关键点和热力图映射回原图。
+`TransformContext` 值类型随前处理结果传递；检测框、关键点和热力图映射回原图的完整实现仍待补全，见 [TODO](../todo.md)。
 
 ### 3.3 preprocess
 
@@ -149,7 +149,7 @@ infer(TensorMap) -> TensorMap
 
 `PluginInferenceBackend` 是核心侧唯一厂商无关实现：deployment 解析插件路径，模型包解析唯一 artifact，核心通过稳定 C ABI 创建 opaque backend handle。`ModelPackage` 和 deployment 完成模型制品、backend id、device 与端口名的校验；插件内部再按自身 contract 准备模型，不要求所有后端直接消费 ONNX：OpenVINO 接收 IR 或 ONNX，TensorRT 接收预构建 Engine。
 
-- ONNX Runtime 直接创建 Session。
+- ONNX Runtime 后端尚未实现；直接创建 Session 是后续目标。
 - OpenVINO 从模型包中的 IR 读取模型，并通过 C++ Runtime 编译到所选 Intel CPU、GPU 或 NPU；也可导入兼容环境预编译的制品。
 - TensorRT 首版加载 Engine；ONNX Parser、Builder 与缓存工具属于后续增量。
 
@@ -161,7 +161,7 @@ TensorRT 插件作为 `vision-backend-tensorrt` 独立 shared library 构建。�
 
 纯 OpenCV 算法不实现 `IInferenceBackend`，避免把图像和强类型结果伪装成模型张量。它通过 `IOpenCvAlgorithm<ResultType>` 接入独立的 `OpenCvPipeline<ResultType>`。
 
-模型准备支持两种模式：
+以下模型准备与缓存策略仍是规划，当前 `DeploymentConfig` 尚未提供这些选项：
 
 - `BuildIfMissing`：目标机使用已发行的后端 C++ Runtime 首次编译 IR 并写入缓存；不依赖 Python 或 `vision-modelc`。
 - `CacheOnly`：生产环境只加载预构建缓存，缓存缺失即报错。
@@ -189,9 +189,11 @@ IVisionPipeline<ResultType>
 				IOpenCvAlgorithm<ResultType>
 ```
 
-`ModelPipelineBuilder` 和 `OpenCvPipelineBuilder` 负责类型正确的组装。Executor 和 Runtime 只依赖 `IVisionPipeline<ResultType>`，无需判断任务由推理引擎还是 OpenCV 实现。模型路径使用 `TensorMap` 作为前处理、推理和后处理之间的数据契约；OpenCV 路径直接读取 `PipelinePacket` 并返回强类型结果。
+`ModelPipelineBuilder` 和 `OpenCvPipelineBuilder` 负责类型正确的组装。模型路径使用 `TensorMap` 作为前处理、推理和后处理之间的数据契约；OpenCV 路径直接读取 `PipelinePacket` 并返回强类型结果。
 
-首版不实现 DAG、多模型串并联，也不提供后端热替换或自动择优；推理后端通过稳定 C ABI 插件加载，避免把图调度和厂商对象引入公共 Pipeline。
+默认线性 Pipeline 不负责 DAG 或多模型调度，也不提供后端热替换或自动择优；推理后端通过稳定 C ABI 插件加载，避免把图调度和厂商对象引入公共 Pipeline。
+
+独立 `graph` 模块已提供类型化图定义、计算绑定、条件节点、终态归并和有界多 worker 执行。`RuntimeFactory::createGraphExecutor` / `createGraphRuntime` 是显式 C++ 入口；现有 Pipeline/Executor 策略与 profile 组装不变，不自动启用多模型或 A77 执行路径。实现边界与真实业务验收见 [DAG 架构](dagArchitecture.md)；拓扑及通用执行测试通过不代表 A77 检测或性能验收通过。
 
 Pipeline 使用 move-only `PipelinePacket` 在线性阶段间移交图像，不允许隐式复制 `Frame`。图像缓冲采用两段生命周期：
 
@@ -229,6 +231,7 @@ Executor 在 Pipeline 之上提供在线调度：
 - `IPipelineExecutor<ResultType>` 统一 `submit()`、`requestStop()` 与 `wait()`；`SerialPipelineExecutor` 使用单执行线程按 FIFO 调用整体 `run()`。
 - `ParallelPipelineExecutor` 依赖 `IStagedVisionPipeline<ResultType>`，preprocess、inference 和 postprocess 各由一个专属线程执行，不同任务可以在不同阶段重叠。
 - `TaskParallelPipelineExecutor` 是独立的整图并发策略：固定 W 个 worker，各自独占由 `PipelineFactory<ResultType>` 创建的 Pipeline，按整体 `run()` 处理不同图像；不要求 staged contract，也不自动叠加阶段并行。
+- `graph::GraphExecutor` 实现同一提交接口，但直接调度图内就绪节点，不外套 taskParallel。worker 在锁外运行计算、锁内发布结果并推进依赖；独立交付线程按图片提交顺序发布计时、future 和 callback。`maxInFlight` 覆盖直到 callback 返回的所有已接收图片。
 - `ExecutorTask<ResultType>` 集中管理 task ID、PipelinePacket、取消状态、future 和 callback；串行与并行执行器不重复实现任务状态机。
 - `submit()` 支持多业务线程并发调用；固定容量入口队列满时返回 `QueueFull`。
 - `TaskHandle` 提供 task ID、任务状态、shared future 和取消请求。
@@ -288,12 +291,12 @@ future 在 callback 前就绪，但容量在 callback 返回后归还；callback
 配置模块只负责加载、校验并生成强类型配置，不参与单帧推理：
 
 - `ModelManifest` 描述模型输入输出语义、前后处理参数和资源文件。
-- `DeploymentConfig` 描述编译期平台族内的设备实例、精度、缓存、线程、队列及交付顺序，不能改变相机 SDK 或推理平台族。
-- `ExecutorConfig` 描述串行或阶段并行性能策略、入口满载策略、入口容量和阶段队列容量。
-- JSON Schema 在创建 Runtime 前完成字段、类型、范围和版本校验。
+- `DeploymentConfig` 选择已交付插件的目录、backend ID、设备和执行器配置，不能改变编译期相机 SDK；不再绑定推理平台族。
+- `ExecutorConfig` 描述 serial、pipelineParallel 或 taskParallel 策略、入口满载策略、容量、worker 和 deadline 等配置；DAG 使用独立显式 C++ 入口。
+- `ConfigLoader` 在创建 Runtime 前执行字段、类型、范围和版本校验；正式版本化 JSON Schema 仍待补全，精度/缓存准备策略也尚未进入 `DeploymentConfig`。
 - `config::ConfigLoader` 解析 JSON；`runtime::RuntimeFactory` 根据强类型配置选择具体 `IPipelineExecutor`，并将帧源与执行器组装为 `RuntimeSession`。
 
-模型语义与机器部署策略分离。模型包可以携带多个目标制品，但运行时只选择与编译期 Profile 和实际设备兼容的制品。
+模型语义与机器部署策略分离。模型包可以携带多个目标制品，但运行时只接受与显式选择的 backend ID 匹配的唯一制品，不自动回退。
 
 ### 3.9 camera
 
@@ -325,6 +328,7 @@ OpenCV 仅存在于 `FileSource` 的 `.cpp` 实现和私有链接依赖中，不
 - 支持运行时调参：`setExposureMicroseconds()`/`setGain()` 先关闭对应 Auto 模式再写 MVS 浮点节点，可在启动前或采集中调用；非法取值返回 `InvalidArgument`。
 - 专用取流线程使用有限超时调用 `MV_CC_GetImageBuffer`，停止请求不会永久阻塞在 SDK 内部。
 - 使用共享 `FrameLease` 持有完整 `MV_FRAME_OUT` 与设备状态，以只读 Host `TensorBuffer` 零拷贝构造 `Frame`；最后一个视图释放时调用 `MV_CC_FreeImageBuffer`。
+- `CameraDeviceOptions::rotation` 在创建设备时固定，Service 和 sample profile 通过 `rotationDegrees` 传递顺时针 0/90/180/270 度；缺省为 0。非零角度只接受 Gray8/RGB8/BGR8，使用 `MV_CC_RotateImage` 写入独立只读 Host Buffer，并在交付前归还原 SDK 帧；90/270 度交换宽高，序号与采集时间保持不变。非法角度或不支持格式显式失败；修改角度必须重建设备，0 度仍使用原零拷贝 lease。
 - Device、取流线程和所有 Frame lease 共享持有设备状态，确保所有 SDK Buffer 先归还，最后才执行 `MV_CC_CloseDevice` 与 `MV_CC_DestroyHandle`。
 - SDK image node 数量由 `maxFramesInFlight` 控制。节点被在途 Frame 占满时继续等待，不覆盖仍由 Pipeline 使用的图像。
 - 首版仅直接映射 Mono8、Mono16、RGB8、BGR8、RGBA8 和 BGRA8。Bayer、YUV、Packed 10/12 bit 等需要转换的格式明确返回 `Unsupported`。
@@ -459,7 +463,7 @@ cache/
 
 - 代码和文件命名遵循 [codingConventions.md](codingConventions.md)：C++ 类型使用 UpperCamelCase，函数、变量和项目文件名使用 lowerCamelCase。
 - C++20、CMake、MSVC/MinGW-w64，静态库优先；项目 preset 或独立构建目录固定编译器和构建配置。
-- MSVC 目标统一使用静态 CRT（`/MTd` 或 `/MT`），避免源码构建的静态 OpenCV 与业务目标混用 `/MT`、`/MD`。该选择不改变 OpenVINO、MVS 等厂商 SDK 的动态链接方式。
+- MSVC 目标统一使用动态 CRT（Debug `/MDd`，其他配置 `/MD`），与预编译 Qt 保持一致；源码构建的 OpenCV 设置 `BUILD_WITH_STATIC_CRT=OFF`，GoogleTest 设置 `gtest_force_shared_crt=ON`。静态库链接不等于静态 CRT。
 - CMake 配置期选择唯一相机 SDK 并生成相机 BuildProfile；运行时后端只通过 deployment 选择已交付插件，不能绕过该边界。
 - 不使用 vcpkg；OpenCV、JSON、日志和测试框架等依赖直接下载到 `Thirdparty/<package>/<version>`。
 - OpenVINO、TensorRT、ONNX Runtime 和海康 MVS 通过 CMake imported target 隔离厂商 SDK。
@@ -470,14 +474,14 @@ cache/
 - benchmark 输出各阶段 P50/P95/P99、吞吐、峰值内存和缓存命中情况。
 - 稳定性测试覆盖队列满载、坏模型、错误 shape、回调异常、相机断线和长时间运行。
 
-当前 MSVC x64 Debug 全量 122 项测试通过。独立消费者 `anomalyDirectorySample` 使用 TensorRT 插件从发布目录完成 80 张目录图像端到端运行（28 NG、52 OK；与 OpenVINO CPU 参考 27 NG、53 OK 仅 1 张临界分数图判定翻转，属后端数值差异），并在有限 Source 结束后平滑回收 Source、Executor stages 和 CompletionDispatcher 线程。MSVC 19.51 x64 Debug 独立消费者 `anomalyHikMvsSample` 已使用 GigE 相机完成采集、预处理、OpenVINO CPU 推理和异常后处理。
+测试范围与结果以当前构建配置的 CTest 注册项和实际运行记录为准，不引用历史测试数量作为当前全量通过证明。真实模型数值、相机采集、长稳与干净目标机部署必须按产品单独验收；目录回放和无硬件单测不替代这些门槛。
 
 ## 8. 暂不纳入首版
 
 - 动态高宽。
 - GPU 前后处理、跨后端零拷贝和 CUDA stream 编排。
 - 后端 request pool / 多 execution context 并发、结果重排和完成即交付。
-- DAG、多模型串并联和条件分支。
+- 默认产品的多模型 DAG 组装及真实业务接入（独立 C++ 图执行、并行分支和条件节点已实现，见 [DAG 架构](dagArchitecture.md)）。
 - 在 Runtime 发行包中携带 Python、模型转换器或 INT8 校准环境。
 - 自动后端回退和可视化流程编辑器。
 

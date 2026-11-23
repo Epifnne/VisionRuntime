@@ -28,6 +28,14 @@ enum class AcquisitionMode {
 	SoftwareTrigger
 };
 
+// Clockwise output rotation, fixed for the lifetime of a camera device.
+enum class ImageRotation {
+	None = 0,
+	Rotate90 = 90,
+	Rotate180 = 180,
+	Rotate270 = 270
+};
+
 struct CameraAcquisitionOptions {
 	AcquisitionMode mode = AcquisitionMode::Continuous;
 	std::optional<double> frameRate;
@@ -61,6 +69,7 @@ struct CameraDeviceOptions {
 	std::optional<double> gain;
 	std::size_t maxFramesInFlight = 3;
 	std::chrono::milliseconds frameTimeout{100};
+	ImageRotation rotation = ImageRotation::None;
 };
 
 struct CameraCapabilities {

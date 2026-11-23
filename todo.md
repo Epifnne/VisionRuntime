@@ -25,7 +25,8 @@
 - [x] 实现 move-only `Frame`、`FrameMetadata` 和图像缓冲生命周期约定。
 - [x] 实现通用 `TensorBufferPool`、相机 `FrameBufferPool` 和业务 `BusinessFramePool`。
 - [x] 实现相机帧在图像准备后释放、业务帧在后处理后释放的可配置所有权策略。
-- [ ] 实现 `TransformContext` 及坐标、尺寸和热力图的反向映射。
+- [x] 定义 `TransformContext` 的原图/网络尺寸、缩放、裁剪和填充值类型。
+- [ ] 完成坐标、尺寸和热力图的反向映射。
 - [ ] 定义分类、检测、异常、OCR、关键点强类型结果。
 - [ ] 为 Result、Tensor、Frame、缓冲池、变换映射和结果类型编写单元测试（Result、Tensor、Frame 与缓冲池已完成）。
 
@@ -36,10 +37,10 @@
 - [x] 定义 `IPreprocessor`、`IInferenceBackend`、`IPostprocessor` 和线性 Pipeline 接口。
 - [x] 实现 resize、颜色转换、归一化和直接写入池化 NCHW 张量的前处理。
 - [x] 实现类型状态化 `PreprocessBuilder`，编译期校验节点顺序且每条链最多包含一个物化节点。
-- [x] 实现 letterbox、裁剪、灰度化和二值化等可选前处理节点。
+- [ ] 补全 letterbox、任意区域裁剪、灰度化和二值化节点（当前已实现 resize、中心裁剪、ToTensor 和 Normalize）。
 - [x] 完成 OpenVINO 后端插件（单输入/单输出 Float32 同步推理，经 C ABI 加载）。
 - [x] 将 OpenVINO 设备选择放入 deployment，在同一契约下支持 CPU、GPU 和 NPU 且禁止静默回退。
-- [x] 在 CPU 纵向功能通过后，使用 OpenVINO C++ Runtime 打通 Intel NPU 的 IR 加载、首次编译、缓存和同步推理。
+- [x] 通过独立 OpenVINO C API 插件提供 Intel CPU/GPU/NPU 的 IR 加载、目标设备编译与同步推理入口；缓存策略仍见 M3 待办，实机验收按目标设备单独进行。
 - [x] 完成标量异常分数、阈值判断和 `AnomalyResult` 后处理。
 - [x] 移除 PatchCore memory bank、FAISS 和 OpenBLAS 依赖；异常分数由模型直接输出。
 - [ ] 完成 patch 距离图、热力图还原、坐标反向映射与缺陷区域提取。
@@ -80,7 +81,21 @@
 - [x] 保证 Pipeline 与业务回调异常不终止工作线程。
 - [x] 增加阶段并行、队列满载、背压、停止、取消、结果顺序、回调异常和图像生命周期测试。
 
-验收：单通道流水线持续异步提交时没有悬空图像、任务泄漏、停止死锁和未捕获异常，任务严格有序，结果可通过 task ID 与工件稳定关联。当前全量 76 项测试通过，MinGW Release 独立消费者 sample 使用 80 张图完成端到端运行。
+验收：单通道流水线持续异步提交时没有悬空图像、任务泄漏、停止死锁和未捕获异常，任务严格有序，结果可通过 task ID 与工件稳定关联。测试范围以当前构建配置的 CTest 注册项与实际结果为准，不使用历史测试数量代替验收。
+
+### M4 扩展：类型化 DAG
+
+- [x] 实现类型化节点、数据/控制依赖、不可变定义，以及绑定、归属、名称、贡献路径和判环校验。
+- [x] 实现 `compute` 计算绑定、`when` 条件跳过和接收 `NodeOutcome<T>` 的 `finalize` 终态归并。
+- [x] 实现固定 worker、有界在途图、每图状态隔离、跨图轮转和按提交顺序交付的 `GraphExecutor`。
+- [x] 实现协作式取消、deadline、平滑/立即停止、中间结果释放和交付线程节点计时 observer。
+- [x] 提供 `RuntimeFactory::createGraphExecutor` / `createGraphRuntime` 显式 C++ 入口和回归测试。
+- [x] 建立 A77 头部依赖拓扑夹具；不接入真实 A77 算法。
+- [ ] 完成真实多模型/业务适配、设备实例并发约束、黄金回归与性能验收；不自动切换现有产品路径。
+
+边界：现有 serial、pipelineParallel、taskParallel 和 batch 路径不变；profile 不动态组装图。
+计算回调可能并发调用，业务负责共享捕获的线程安全；在途图数量上限不等于字节内存上限。
+实现及 A77 验收门槛见 [DAG 架构](Docs/dagArchitecture.md)。
 
 ## M5：ONNX Runtime 后端
 
@@ -94,7 +109,8 @@
 
 ## M6：TensorRT 后端与缓存工具
 
-- [ ] 实现 ONNX Parser、Builder、Engine 序列化与加载。
+- [x] 实现 TensorRT 10 插件的预构建 Engine 加载、optimization profile 选择和动态输入 shape 校验。
+- [ ] 实现 ONNX Parser、Builder 和 Engine 序列化工具。
 - [ ] 支持 FP32 和 FP16，暂不加入 INT8 校准。
 - [ ] 将 GPU 型号、CUDA/TensorRT 版本、精度和 profile 纳入缓存键。
 - [x] 实现 CUDA buffer、stream、host/device 拷贝和 RAII 生命周期。
@@ -127,6 +143,8 @@
 - [x] 收紧 `<camera>`/`<visionruntime>` 聚合头，具体 Source、设备接口和厂商适配器仅通过显式高级扩展头使用。
 - [x] 按 HIK Profile 条件编译并链接 MVS 适配器，默认 `NONE` Profile 不解析相机 SDK。
 - [x] 使用 `TensorBuffer` 共享 lease 零拷贝包装 SDK Buffer，最后一个视图释放时调用 `MV_CC_FreeImageBuffer`，并保证设备句柄最后释放。
+- [x] 增加设备创建时固定的顺时针 0/90/180/270 度旋转，通过 Service 和 sample profile 的 `rotationDegrees` 传递；默认零拷贝，非零角度由 MVS 生成独立只读 Gray8/RGB8/BGR8 图像，保留元数据并校验输出尺寸。
+- [x] 增加无需物理相机、但需要 MVS SDK 的像素/所有权/错误测试，以及角度配置校验测试；不替代实机采集验收。
 - [x] 区分 SDK Buffer lease 与用户注册 Buffer 能力；MVS 4.8.1 当前不声明用户 Buffer 注册支持。
 - [ ] 完成 MVS fake API 单元测试，覆盖错误映射、像素格式、帧号回绕、调用顺序和 Source 先析构时的 Frame lease。
 - [ ] 在安装 MVS Runtime 的目标机使用 `hikMvsCaptureSmoke` 验证 GigE/USB 连续采集、软件触发和多帧在途。
@@ -155,9 +173,10 @@
 - [x] 动态 batch 与自动合批（`BatchPipelineExecutor`：maxBatchSize 凑批 + flushTimeout 超时 flush；2026-09-16 起批推理收编进 `Pipeline::inferBatch`，见 `Docs/multiCameraBatchPlan.md`）。
 - [ ] 动态高宽和 TensorRT optimization profile 管理。
 - [ ] CUDA/OpenVINO 设备前后处理及零拷贝。
-- [ ] 多模型 DAG、并行分支和条件节点。
+- [ ] 多模型 DAG 的真实产品适配与性能验收（类型化图、并行分支、条件节点及终态归并执行已实现，见 M4 扩展）。
 - [ ] 稳定 DLL 插件 ABI 或 Python 扩展。
 - [ ] INT8 校准和量化模型验证。
-- [ ] 可视化流水线编辑与调试 GUI（见 `Docs/guiShellPlan.md`：阶段 A–C 已完成，visionShell 纯 profile JSON 驱动、闭环验收通过；Designer 阶段 D 待实施）。
+- [x] 实现 profile/端点驱动的 visionShell 与 visionDesigner 界面搭建、预览、校验和发布（见 [GUI 计划](Docs/guiShellPlan.md)，阶段 A–D 已实现）；这不是算法 DAG 编辑器。
+- [ ] 实现可视化算法流水线/DAG 编辑与调试，不能以现有界面搭建工具代替。
 
 这些项目必须由真实部署需求和 benchmark 数据驱动，不提前进入首版范围。

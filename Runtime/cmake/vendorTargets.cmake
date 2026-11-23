@@ -44,7 +44,7 @@ function(vision_add_hik_mvs_target)
 			"${hikMvsPlatformDirectory}. Add include/MvCameraControl.h and the platform "
 			"import/shared library and runtime under '${HIK_MVS_ROOT}', or set HIK_MVS_ROOT.")
 	endif()
-	add_library(VisionHikMvs UNKNOWN IMPORTED)
+	add_library(VisionHikMvs UNKNOWN IMPORTED GLOBAL)
 	set_target_properties(VisionHikMvs PROPERTIES
 		IMPORTED_LOCATION "${HIK_MVS_LIBRARY}"
 		INTERFACE_INCLUDE_DIRECTORIES "${HIK_MVS_INCLUDE_DIRECTORY}"

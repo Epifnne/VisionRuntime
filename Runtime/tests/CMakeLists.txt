@@ -1,5 +1,13 @@
 include(GoogleTest)
 
+add_executable(graphBuilderTest graph/graphBuilderTest.cpp graph/a77HeadGraphContractTest.cpp)
+target_link_libraries(graphBuilderTest PRIVATE visionRuntime GTest::gtest_main)
+gtest_discover_tests(graphBuilderTest)
+
+add_executable(graphExecutorTest graph/graphExecutorTest.cpp)
+target_link_libraries(graphExecutorTest PRIVATE visionRuntime GTest::gtest_main)
+gtest_discover_tests(graphExecutorTest)
+
 add_executable(eventInspectionTest runtime/eventInspectionTest.cpp)
 target_link_libraries(eventInspectionTest PRIVATE visionRuntime GTest::gtest_main)
 gtest_discover_tests(eventInspectionTest)
@@ -165,6 +173,20 @@ add_executable(cameraDeviceContractTest
 target_include_directories(cameraDeviceContractTest PRIVATE ${PROJECT_SOURCE_DIR}/Runtime/include)
 target_link_libraries(cameraDeviceContractTest PRIVATE GTest::gtest_main)
 gtest_discover_tests(cameraDeviceContractTest)
+
+if(VISION_CAMERA_SDK STREQUAL "HIK_MVS")
+	add_executable(hikrobotMvsImageRotationTest
+		camera/hikrobotMvsImageRotationTest.cpp
+	)
+	target_include_directories(hikrobotMvsImageRotationTest PRIVATE
+		${PROJECT_SOURCE_DIR}/Runtime/src
+	)
+	target_link_libraries(hikrobotMvsImageRotationTest PRIVATE
+		Vision::HikMvs GTest::gtest_main
+	)
+	vision_target_runtime(hikrobotMvsImageRotationTest CAMERA HIK_MVS)
+	gtest_discover_tests(hikrobotMvsImageRotationTest)
+endif()
 
 add_executable(continuousCameraSourceTest
 	camera/continuousCameraSourceTest.cpp

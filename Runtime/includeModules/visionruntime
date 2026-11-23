@@ -6,6 +6,7 @@
 #include <config>
 #include <core>
 #include <executor>
+#include <graph>
 #include <logs>
 #include "memory/cpuAllocator.hpp"
 #include "memory/cpuBufferPool.hpp"

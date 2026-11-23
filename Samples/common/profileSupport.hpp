@@ -32,6 +32,7 @@ cameraOptions(const visionService::profile::SourceProfile& source) {
 	options.exposureMicroseconds = source.camera.exposureMicroseconds;
 	options.gain = source.camera.gain;
 	options.maxFramesInFlight = source.camera.maxFramesInFlight;
+	options.rotation = source.camera.rotation;
 	return core::Result<camera::CameraDeviceOptions>::success(std::move(options));
 }
 

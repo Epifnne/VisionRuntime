@@ -130,6 +130,7 @@ struct SourceBuild {
 	deviceOptions.exposureMicroseconds = cameraProfile.exposureMicroseconds;
 	deviceOptions.gain = cameraProfile.gain;
 	deviceOptions.maxFramesInFlight = cameraProfile.maxFramesInFlight;
+	deviceOptions.rotation = cameraProfile.rotation;
 
 	auto device = createCameraDevice(std::move(deviceOptions));
 	if (!device) {

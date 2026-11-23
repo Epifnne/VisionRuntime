@@ -1,4 +1,5 @@
 #include "camera/hikrobotMvsCameraDevice.hpp"
+#include "hikrobotMvsImageRotation.hpp"
 
 #include "core/status.hpp"
 #include "core/tensorBuffer.hpp"
@@ -20,6 +21,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace visionRuntime::camera {
 namespace {
@@ -163,6 +165,22 @@ template<std::size_t Size>
 	}
 }
 
+[[nodiscard]] core::Result<MV_IMG_ROTATION_ANGLE> mvsRotation(
+	ImageRotation rotation) {
+	switch (rotation) {
+	case ImageRotation::Rotate90:
+		return core::Result<MV_IMG_ROTATION_ANGLE>::success(MV_IMAGE_ROTATE_90);
+	case ImageRotation::Rotate180:
+		return core::Result<MV_IMG_ROTATION_ANGLE>::success(MV_IMAGE_ROTATE_180);
+	case ImageRotation::Rotate270:
+		return core::Result<MV_IMG_ROTATION_ANGLE>::success(MV_IMAGE_ROTATE_270);
+	default:
+		return core::Result<MV_IMG_ROTATION_ANGLE>::failure(error(
+			core::StatusCode::InvalidArgument,
+			"MVS rotation must be 0, 90, 180 or 270 degrees"));
+	}
+}
+
 [[nodiscard]] core::Result<void> setMvsFloatParameter(void* handle,
 	const char* autoNode, const char* valueNode, double value, bool allowZero) {
 	if (!std::isfinite(value) || value < 0.0 ||
@@ -273,6 +291,69 @@ private:
 }
 
 } // namespace
+
+core::Result<vision::Frame> detail::rotateMvsFrame(
+	void* handle, const MV_FRAME_OUT& source, ImageRotation rotation,
+	vision::FrameMetadata metadata) {
+	auto angle = mvsRotation(rotation);
+	if (!angle) {
+		return core::Result<vision::Frame>::failure(angle.status());
+	}
+	auto format = pixelFormat(source.stFrameInfo.enPixelType);
+	if (!format) {
+		return core::Result<vision::Frame>::failure(format.status());
+	}
+	if (*format != vision::PixelFormat::Gray8 &&
+		*format != vision::PixelFormat::Rgb8 &&
+		*format != vision::PixelFormat::Bgr8) {
+		return core::Result<vision::Frame>::failure(error(
+			core::StatusCode::Unsupported,
+			"MVS rotation requires gray8, rgb8 or bgr8"));
+	}
+	auto width = static_cast<std::size_t>(source.stFrameInfo.nWidth);
+	auto height = static_cast<std::size_t>(source.stFrameInfo.nHeight);
+	const auto pixelBytes = vision::pixelFormatSize(*format);
+	if (width == 0 || height == 0 || source.pBufAddr == nullptr ||
+		width > std::numeric_limits<unsigned int>::max() / pixelBytes / height) {
+		return core::Result<vision::Frame>::failure(error(
+			core::StatusCode::DataLoss, "MVS rotation input dimensions are invalid"));
+	}
+	const auto byteSize = width * height * pixelBytes;
+	if (source.stFrameInfo.nFrameLen < byteSize) {
+		return core::Result<vision::Frame>::failure(error(
+			core::StatusCode::DataLoss, "MVS rotation input buffer is truncated"));
+	}
+	auto storage = std::make_shared<std::vector<unsigned char>>(byteSize);
+	MV_CC_ROTATE_IMAGE_PARAM parameters{};
+	parameters.enPixelType = source.stFrameInfo.enPixelType;
+	parameters.nWidth = source.stFrameInfo.nWidth;
+	parameters.nHeight = source.stFrameInfo.nHeight;
+	parameters.pSrcData = source.pBufAddr;
+	parameters.nSrcDataLen = source.stFrameInfo.nFrameLen;
+	parameters.pDstBuf = storage->data();
+	parameters.nDstBufSize = static_cast<unsigned int>(byteSize);
+	parameters.enRotationAngle = *angle;
+	const auto status = MV_CC_RotateImage(handle, &parameters);
+	if (status != MV_OK) {
+		return core::Result<vision::Frame>::failure(
+			mvsError("MV_CC_RotateImage", status));
+	}
+	if (rotation != ImageRotation::Rotate180) {
+		std::swap(width, height);
+	}
+	if (parameters.nWidth != width || parameters.nHeight != height ||
+		parameters.nDstBufLen != byteSize) {
+		return core::Result<vision::Frame>::failure(error(
+			core::StatusCode::DataLoss, "MVS rotation output shape or length is invalid"));
+	}
+	auto buffer = core::TensorBuffer::share(storage, storage->data(), byteSize,
+		core::Device::cpu(), core::MemoryKind::Host, false);
+	if (!buffer) {
+		return core::Result<vision::Frame>::failure(buffer.status());
+	}
+	return vision::Frame::create(std::move(buffer).value(),
+		width, height, *format, width * pixelBytes, metadata);
+}
 
 class HikrobotMvsCameraDevice::Impl {
 public:
@@ -430,6 +511,32 @@ public:
 	}
 
 private:
+	[[nodiscard]] core::Result<vision::Frame> makeFrame(
+		MV_FRAME_OUT sdkFrame, vision::FrameMetadata metadata) {
+		PendingFrame pendingFrame(device_, sdkFrame);
+		if (options_.rotation != ImageRotation::None) {
+			return detail::rotateMvsFrame(
+				device_->handle(), sdkFrame, options_.rotation, metadata);
+		}
+		auto format = pixelFormat(sdkFrame.stFrameInfo.enPixelType);
+		if (!format) {
+			return core::Result<vision::Frame>::failure(format.status());
+		}
+		const auto width = static_cast<std::size_t>(sdkFrame.stFrameInfo.nWidth);
+		const auto height = static_cast<std::size_t>(sdkFrame.stFrameInfo.nHeight);
+		const auto pixelBytes = vision::pixelFormatSize(*format);
+		auto lease = std::make_shared<FrameLease>(device_, sdkFrame);
+		pendingFrame.release();
+		auto buffer = core::TensorBuffer::share(
+			lease, sdkFrame.pBufAddr, sdkFrame.stFrameInfo.nFrameLen,
+			core::Device::cpu(), core::MemoryKind::Host, false);
+		if (!buffer) {
+			return core::Result<vision::Frame>::failure(buffer.status());
+		}
+		return vision::Frame::create(std::move(buffer).value(),
+			width, height, *format, width * pixelBytes, metadata);
+	}
+
 	void run(std::stop_token stopToken, FrameCallback& callback) noexcept {
 		std::uint32_t previousFrame = 0;
 		std::uint64_t sequenceNumber = 0;
@@ -449,19 +556,6 @@ private:
 				break;
 			}
 
-			PendingFrame pendingFrame(device_, sdkFrame);
-			auto lease = std::make_shared<FrameLease>(device_, sdkFrame);
-			pendingFrame.release();
-			auto buffer = core::TensorBuffer::share(
-				lease, sdkFrame.pBufAddr, sdkFrame.stFrameInfo.nFrameLen,
-				core::Device::cpu(), core::MemoryKind::Host, false);
-			auto format = pixelFormat(sdkFrame.stFrameInfo.enPixelType);
-			if (!buffer || !format) {
-				invoke(callback, core::Result<vision::Frame>::failure(
-					buffer ? format.status() : buffer.status()));
-				break;
-			}
-
 			const auto rawFrame = sdkFrame.stFrameInfo.nFrameNum;
 			if (!hasPreviousFrame) {
 				sequenceNumber = rawFrame;
@@ -474,12 +568,12 @@ private:
 			vision::FrameMetadata metadata;
 			metadata.sequenceNumber = sequenceNumber;
 			metadata.capturedAt = std::chrono::steady_clock::now();
-			const auto width = static_cast<std::size_t>(sdkFrame.stFrameInfo.nWidth);
-			const auto height = static_cast<std::size_t>(sdkFrame.stFrameInfo.nHeight);
-			const auto rowStride = width * vision::pixelFormatSize(*format);
-			auto frame = vision::Frame::create(
-				std::move(buffer).value(), width, height, *format, rowStride, metadata);
+			auto frame = makeFrame(sdkFrame, metadata);
+			const bool failed = !frame;
 			invoke(callback, std::move(frame));
+			if (failed) {
+				break;
+			}
 		}
 		} catch (const std::exception& exception) {
 			invoke(callback, core::Result<vision::Frame>::failure(error(
@@ -553,6 +647,20 @@ core::Result<std::unique_ptr<HikrobotMvsCameraDevice>> HikrobotMvsCameraDevice::
 	if (!configuredPixelFormat) {
 		return core::Result<std::unique_ptr<HikrobotMvsCameraDevice>>::failure(
 			configuredPixelFormat.status());
+	}
+	if (options.rotation != ImageRotation::None) {
+		auto angle = mvsRotation(options.rotation);
+		if (!angle) {
+			return core::Result<std::unique_ptr<HikrobotMvsCameraDevice>>::failure(
+				angle.status());
+		}
+		if (options.pixelFormat != vision::PixelFormat::Gray8 &&
+			options.pixelFormat != vision::PixelFormat::Rgb8 &&
+			options.pixelFormat != vision::PixelFormat::Bgr8) {
+			return core::Result<std::unique_ptr<HikrobotMvsCameraDevice>>::failure(error(
+				core::StatusCode::Unsupported,
+				"MVS rotation requires gray8, rgb8 or bgr8"));
+		}
 	}
 
 	std::scoped_lock enumerationLock(deviceEnumerationMutex);

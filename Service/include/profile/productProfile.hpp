@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include "camera/cameraTypes.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +43,8 @@ struct CameraSourceProfile {
 	std::chrono::milliseconds triggerInterval{100};
 	std::chrono::milliseconds responseTimeout{1000};
 	std::optional<std::chrono::milliseconds> noFrameTimeout;
+	visionRuntime::camera::ImageRotation rotation =
+		visionRuntime::camera::ImageRotation::None;
 };
 
 struct SourceProfile {

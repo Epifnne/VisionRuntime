@@ -1,0 +1,6 @@
+#pragma once
+
+#include "graph/graphBuilder.hpp"
+#include "graph/graphDefinition.hpp"
+#include "graph/graphExecutor.hpp"
+#include "graph/nodeOutcome.hpp"

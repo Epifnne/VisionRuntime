@@ -111,6 +111,18 @@ void parseSource(
 		source.camera.vendor = document.value("vendor", std::string{});
 		source.camera.pixelFormat =
 			document.value("pixelFormat", std::string("gray8"));
+		if (document.contains("rotationDegrees")) {
+			const auto& rotation = document.at("rotationDegrees");
+			if (!rotation.is_number_integer() ||
+				(rotation != 0 && rotation != 90 &&
+				 rotation != 180 && rotation != 270)) {
+				throw nlohmann::json::other_error::create(501,
+					"rotationDegrees must be an integer: 0, 90, 180 or 270",
+					&document);
+			}
+			source.camera.rotation =
+				static_cast<visionRuntime::camera::ImageRotation>(rotation.get<int>());
+		}
 		source.camera.maxFramesInFlight = sizeValue(document, "maxFramesInFlight", 6);
 		source.camera.mode = document.value("mode", std::string("continuous"));
 		if (document.contains("exposureMicroseconds")) {

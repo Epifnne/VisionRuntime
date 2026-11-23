@@ -141,6 +141,7 @@ TEST(ProfileLoaderTest, ParsesDirectoryAndCameraSources) {
 	EXPECT_EQ(camera.camera.serialNumber, "SN001");
 	EXPECT_EQ(camera.camera.ipAddress, "192.168.1.100");
 	EXPECT_EQ(camera.camera.pixelFormat, "gray8");
+	EXPECT_EQ(camera.camera.rotation, visionRuntime::camera::ImageRotation::None);
 	ASSERT_TRUE(camera.camera.exposureMicroseconds.has_value());
 	EXPECT_DOUBLE_EQ(*camera.camera.exposureMicroseconds, 12000.0);
 	EXPECT_EQ(camera.camera.mode, "continuous");
@@ -166,6 +167,30 @@ TEST(ProfileLoaderTest, ParsesDirectoryAndCameraSources) {
 	EXPECT_EQ(profile->endpoints[0].access, "engineer");
 	EXPECT_EQ(profile->endpoints[1].access, "operator");
 	EXPECT_NE(profile->uiJson.find("monitor"), std::string::npos);
+}
+
+TEST(ProfileLoaderTest, ValidatesCameraRotationDegrees) {
+	TemporaryProfile fixture;
+	for (const std::string value : {
+		"0", "90", "180", "270", "-90", "360", "45", "90.0",
+		"true", "null", "\"90\"", "18446744073709551615"}) {
+		SCOPED_TRACE(value);
+		const auto path = fixture.write(std::string(R"({
+			"schemaVersion":{"major":1},"id":"rotation","runtimeProduct":"test",
+			"sources":[{"id":"cam0","type":"camera","rotationDegrees":)") +
+			value + "}]}");
+		auto profile = ProfileLoader::load(path);
+		const bool valid = value == "0" || value == "90" ||
+			value == "180" || value == "270";
+		ASSERT_EQ(static_cast<bool>(profile), valid);
+		if (valid) {
+			EXPECT_EQ(static_cast<int>(profile->sources[0].camera.rotation),
+				std::stoi(value));
+		} else {
+			EXPECT_EQ(profile.status().code(),
+				visionRuntime::core::StatusCode::InvalidArgument);
+		}
+	}
 }
 
 TEST(ProfileLoaderTest, AppliesPipelineDefaults) {

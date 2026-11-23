@@ -46,6 +46,7 @@ function(vision_add_runtime targetName)
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/backends/pluginInferenceBackend.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/config/configLoader.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/config/modelPackageLoader.cpp
+		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/graph/graphBuilder.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/continuousCameraSource.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/eventTriggerSource.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/fileSource.cpp

@@ -9,6 +9,7 @@
 #include "executor/serialPipelineExecutor.hpp"
 #include "executor/taskParallelPipelineExecutor.hpp"
 #include "logs/logger.hpp"
+#include "graph/graphExecutor.hpp"
 #include "pipeline/iStagedVisionPipeline.hpp"
 #include "pipeline/iVisionPipeline.hpp"
 #include "runtime/runtimeSession.hpp"
@@ -21,6 +22,39 @@ namespace visionRuntime::runtime {
 
 class RuntimeFactory {
 public:
+	template<typename ResultType>
+	[[nodiscard]] static core::Result<std::unique_ptr<executor::IPipelineExecutor<ResultType>>>
+	createGraphExecutor(graph::GraphDefinition<ResultType> definition,
+		graph::GraphExecutorOptions options = {}) {
+		auto built = graph::GraphExecutor<ResultType>::create(
+			std::move(definition), std::move(options));
+		if (!built) {
+			return core::Result<std::unique_ptr<executor::IPipelineExecutor<ResultType>>>::failure(
+				built.status());
+		}
+		return core::Result<std::unique_ptr<executor::IPipelineExecutor<ResultType>>>::success(
+			std::move(built).value());
+	}
+
+	template<typename ResultType>
+	[[nodiscard]] static core::Result<std::unique_ptr<RuntimeSession<ResultType>>>
+	createGraphRuntime(std::unique_ptr<camera::IFrameSource> source,
+		graph::GraphDefinition<ResultType> definition,
+		graph::GraphExecutorOptions graphOptions = {},
+		executor::FrameExecutionOptions<ResultType> frameOptions = {}) {
+		if (!source) {
+			return runtimeFailure<ResultType>(core::StatusCode::InvalidArgument,
+				"graph runtime requires a frame source");
+		}
+		auto built = createGraphExecutor(std::move(definition), std::move(graphOptions));
+		if (!built) {
+			return core::Result<std::unique_ptr<RuntimeSession<ResultType>>>::failure(built.status());
+		}
+		return core::Result<std::unique_ptr<RuntimeSession<ResultType>>>::success(
+			std::make_unique<RuntimeSession<ResultType>>(
+				std::move(source), std::move(built).value(), std::move(frameOptions)));
+	}
+
 	template<typename Preset>
 	[[nodiscard]] static auto createFromPreset(typename Preset::Options options) {
 		return Preset::create(std::move(options));
