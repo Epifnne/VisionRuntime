@@ -20,6 +20,56 @@ namespace visionDesigner {
 
 namespace {
 
+QString validateStateProperties(const QJsonValue& value, const QString& path);
+
+QString validateStateField(const QJsonValue& value, const QString& path) {
+	if (!value.isObject()) return path + QStringLiteral(": expected a state schema object");
+	const auto field = value.toObject();
+	for (const auto* text : {"description", "unit"}) {
+		const auto key = QString::fromLatin1(text);
+		if (field.contains(key) && !field.value(key).isString()) {
+			return path + QStringLiteral(": %1 must be text").arg(key);
+		}
+	}
+	if (field.contains(QStringLiteral("nullable")) &&
+		!field.value(QStringLiteral("nullable")).isBool()) {
+		return path + QStringLiteral(": nullable must be a boolean");
+	}
+	const auto type = field.value(QStringLiteral("valueType")).toString();
+	if (type == QLatin1String("object")) {
+		if (field.contains(QStringLiteral("items"))) {
+			return path + QStringLiteral(": object schema cannot have items");
+		}
+		return validateStateProperties(field.value(QStringLiteral("properties")), path);
+	}
+	if (type == QLatin1String("array")) {
+		if (field.contains(QStringLiteral("properties"))) {
+			return path + QStringLiteral(": array schema cannot have properties");
+		}
+		return validateStateField(field.value(QStringLiteral("items")),
+			path + QStringLiteral("[]"));
+	}
+	const QSet<QString> scalars{"decimal", "integer", "flag", "text"};
+	if (!scalars.contains(type) || field.contains(QStringLiteral("properties")) ||
+		field.contains(QStringLiteral("items"))) {
+		return path + QStringLiteral(": invalid scalar state schema");
+	}
+	return {};
+}
+
+QString validateStateProperties(const QJsonValue& value, const QString& path) {
+	if (!value.isObject() || value.toObject().isEmpty()) {
+		return path + QStringLiteral(": state object requires declared properties");
+	}
+	const auto fields = value.toObject();
+	for (auto field = fields.constBegin(); field != fields.constEnd(); ++field) {
+		if (field.key().isEmpty()) return path + QStringLiteral(": empty state field name");
+		const auto error = validateStateField(field.value(), path + "." + field.key());
+		if (!error.isEmpty()) return error;
+	}
+	return {};
+}
+
 /// Control type → required endpoint kind; mirrors Shell/controls/NodeView.qml.
 [[nodiscard]] const QHash<QString, QString>& controlKindRequirements() {
 	static const QHash<QString, QString> requirements = {
@@ -251,13 +301,11 @@ QString DesignerBackend::loadManifest(const QString& path) {
 				endpoint.value(QStringLiteral("valueType")).toString());
 		}
 		if (endpoint.contains(QStringLiteral("fields"))) {
-			valid = valid && kind == QLatin1String("state") &&
-				endpoint.value(QStringLiteral("fields")).isObject();
-			const auto fields = endpoint.value(QStringLiteral("fields")).toObject();
-			for (auto field = fields.constBegin(); field != fields.constEnd(); ++field) {
-				valid = valid && !field.key().isEmpty() && field.value().isObject() &&
-					valueTypes.contains(field.value().toObject()
-						.value(QStringLiteral("valueType")).toString());
+			valid = valid && kind == QLatin1String("state");
+			const auto error = validateStateProperties(endpoint.value(QStringLiteral("fields")), name);
+			if (!error.isEmpty()) {
+				setStatus(error);
+				return error;
 			}
 		}
 		if (!valid) {
@@ -891,7 +939,7 @@ bool DesignerBackend::publish(
 	}
 	if (manifestLoaded_) {
 		const QJsonObject endpointManifest{
-			{"schemaVersion", QJsonObject{{"major", 1}, {"minor", 1}}},
+			{"schemaVersion", QJsonObject{{"major", 1}, {"minor", 2}}},
 			{"runtimeProduct", root.value(QStringLiteral("runtimeProduct"))},
 			{"endpoints", QJsonArray::fromVariantList(endpoints_)}};
 		if (!writeTextFile(productDirectory + QStringLiteral("/profile.manifest.json"),

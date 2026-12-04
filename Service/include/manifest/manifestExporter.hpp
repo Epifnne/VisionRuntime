@@ -23,6 +23,7 @@ struct EndpointDescriptions {
 	std::vector<endpoints::StreamDescriptor> streams;
 };
 
+// Invalid declared State schemas throw std::invalid_argument.
 [[nodiscard]] std::string exportManifest(const EndpointDescriptions& descriptions);
 
 [[nodiscard]] std::string exportManifest(

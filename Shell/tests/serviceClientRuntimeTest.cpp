@@ -1,6 +1,8 @@
 #include "serviceClient.hpp"
 #include "camera/fileSource.hpp"
 #include "runtime/runtimeFactory.hpp"
+#include "exports/exportContract.hpp"
+#include "profile/profileLoader.hpp"
 #ifdef VISION_BUSINESS_TEST_PROFILE
 #include "exports/productEntry.hpp"
 #endif
@@ -29,6 +31,148 @@ public:
 			{7.0F, 2.0F, vision::AnomalyDecision::Ng});
 	}
 };
+
+TEST(ServiceClientRuntimeTest, StructuredMetadataAndOfflineDescriptionsUseTheSameTypedContract) {
+	using namespace visionService::exports;
+	struct DeviceCalls {
+		int factories = 0;
+		int enumerate = 0;
+		int open = 0;
+		int acquire = 0;
+		int model = 0;
+		int result = 0;
+	} calls;
+	struct Option { std::string label; std::string value; };
+	struct Options { std::vector<Option> options; std::string error; };
+	struct Selection {
+		explicit Selection(DeviceCalls& device) { ++device.result; }
+		Options devices;
+		std::optional<Option> selected;
+		std::optional<double> exposure;
+	};
+	StateSchema<Option> optionSchema;
+	optionSchema.field("label", &Option::label).field("value", &Option::value);
+	StateSchema<Options> optionsSchema;
+	optionsSchema.array("options", &Options::options, optionSchema).field("error", &Options::error);
+	StateSchema<Selection> selectionSchema;
+	selectionSchema.object("devices", &Selection::devices, optionsSchema)
+		.object("selected", &Selection::selected, optionSchema)
+		.field("exposure", &Selection::exposure);
+	ExportContract contract;
+	const auto devices = contract.state({.name = "camera.devices"}, optionsSchema);
+	const auto selection = contract.state({.name = "camera.selection"}, selectionSchema);
+	const auto serial = contract.parameter<std::string>({.name = "camera.serial", .writable = true});
+	const auto open = contract.command({.name = "camera.open"});
+	const auto acquire = contract.command({.name = "camera.capture"});
+	const auto model = contract.command({.name = "model.load"});
+	QTemporaryDir fixture;
+	ASSERT_TRUE(fixture.isValid());
+	const auto root = std::filesystem::path(fixture.path().toStdString());
+	std::ofstream(root / "image.ppm", std::ios::binary) << "P6\n1 1\n255\nabc";
+	const auto path = root / "profile.json";
+	std::ofstream(path) << nlohmann::json{
+		{"schemaVersion", {{"major", 1}}}, {"id", "structured-test"},
+		{"runtimeProduct", "structured-test"},
+		{"sources", {{{"id", "files"}, {"type", "directory"}, {"directory", "."},
+			{"extensions", {".ppm"}}}}}}.dump();
+	const auto profile = visionService::profile::ProfileLoader::load(path);
+	ASSERT_TRUE(profile);
+	const auto describeApplication = [&](const auto& input) { return contract.describe(input); };
+	auto described = describeApplication(profile.value());
+	ASSERT_TRUE(described);
+	EXPECT_EQ(calls.factories, 0);
+	EXPECT_EQ(calls.enumerate, 0);
+	EXPECT_EQ(calls.open, 0);
+	EXPECT_EQ(calls.acquire, 0);
+	EXPECT_EQ(calls.model, 0);
+	EXPECT_EQ(calls.result, 0);
+	std::string selectedSerial = "serial-A";
+	std::shared_ptr<ExportedState<Options>> cameraState;
+	visionShell::ServiceClient client(visionService::ProductApplicationFactory(
+		[&](const auto& input) -> core::Result<visionService::ProductApplication> {
+			++calls.factories;
+			visionService::ProductApplication application;
+			auto expected = describeApplication(input);
+			if (!expected) return core::Result<visionService::ProductApplication>::failure(expected.status());
+			application.expectedManifest = expected.value();
+			const auto enumerate = [&] {
+				++calls.enumerate;
+				return Options{{{"Model (serial-A)", "serial-A"}}, ""};
+			};
+			auto state = devices.bind(application.exports, enumerate());
+			if (!state) return core::Result<visionService::ProductApplication>::failure(state.status());
+			cameraState = state.value();
+			auto selected = selection.bind(application.exports, Selection{calls});
+			if (!selected) return core::Result<visionService::ProductApplication>::failure(selected.status());
+			auto bound = serial.bind(application.exports,
+				[&] { return core::Result<std::string>::success(selectedSerial); },
+				[&](const std::string& value) {
+					selectedSerial = value;
+					return core::Result<void>::success();
+				});
+			if (!bound) return core::Result<visionService::ProductApplication>::failure(bound.status());
+			bound = open.bind(application.exports, [&] { ++calls.open; return core::Result<void>::success(); });
+			if (!bound) return core::Result<visionService::ProductApplication>::failure(bound.status());
+			bound = acquire.bind(application.exports, [&] { ++calls.acquire; return core::Result<void>::success(); });
+			if (!bound) return core::Result<visionService::ProductApplication>::failure(bound.status());
+			bound = model.bind(application.exports, [&] { ++calls.model; return core::Result<void>::success(); });
+			if (!bound) return core::Result<visionService::ProductApplication>::failure(bound.status());
+			auto source = camera::FileSource::create({
+				.directory = input.sources.front().directory.directory, .extensions = {".ppm"}});
+			if (!source) return core::Result<visionService::ProductApplication>::failure(source.status());
+			auto runtime = runtime::RuntimeFactory::createRuntime<vision::AnomalyResult>(
+				std::move(source).value(), std::make_unique<BusinessPipeline>(),
+				config::DeploymentConfig{.executor = {
+					.performancePolicy = config::PerformancePolicy::Serial}});
+			if (!runtime) return core::Result<visionService::ProductApplication>::failure(runtime.status());
+			application.session = visionService::session::adoptRuntime(std::move(runtime).value());
+			return core::Result<visionService::ProductApplication>::success(std::move(application));
+		}));
+	ASSERT_TRUE(client.loadProfile(QString::fromStdString(path.string())));
+	EXPECT_EQ(calls.factories, 1);
+	EXPECT_EQ(calls.enumerate, 1);
+	EXPECT_EQ(calls.result, 1);
+	EXPECT_EQ(calls.open, 0);
+	EXPECT_EQ(calls.acquire, 0);
+	EXPECT_EQ(calls.model, 0);
+	bool foundDevices = false, foundSelection = false;
+	for (const auto& entry : client.states()) {
+		const auto endpoint = entry.toMap();
+		const auto fields = endpoint.value("fields").toMap();
+		if (endpoint.value("name").toString() == "camera.devices") {
+			foundDevices = true;
+			const auto options = fields.value("options").toMap();
+			EXPECT_EQ(options.value("valueType").toString(), "array");
+			const auto item = options.value("items").toMap();
+			EXPECT_EQ(item.value("valueType").toString(), "object");
+			EXPECT_EQ(item.value("properties").toMap().value("value").toMap()
+				.value("valueType").toString(), "text");
+		}
+		if (endpoint.value("name").toString() == "camera.selection") {
+			foundSelection = true;
+			EXPECT_EQ(fields.value("devices").toMap().value("valueType").toString(), "object");
+			EXPECT_TRUE(fields.value("selected").toMap().value("nullable").toBool());
+			EXPECT_TRUE(fields.value("exposure").toMap().value("nullable").toBool());
+		}
+	}
+	EXPECT_TRUE(foundDevices);
+	EXPECT_TRUE(foundSelection);
+	const auto unavailable = nlohmann::json::parse(client.stateSnapshot("camera.selection").toStdString());
+	EXPECT_TRUE(unavailable.at("selected").is_null());
+	EXPECT_TRUE(unavailable.at("exposure").is_null());
+	EXPECT_TRUE(client.writeParameter("camera.serial", QString("serial-B")));
+	EXPECT_EQ(selectedSerial, "serial-B");
+	EXPECT_FALSE(client.writeParameter("camera.serial", 1));
+	ASSERT_TRUE(cameraState->set({{}, "enumeration failed"}));
+	const auto failed = nlohmann::json::parse(client.stateSnapshot("camera.devices").toStdString());
+	EXPECT_EQ(failed.at("options"), nlohmann::json::array());
+	EXPECT_EQ(failed.at("error"), "enumeration failed");
+	auto old = cameraState;
+	ASSERT_TRUE(client.loadProfile(QString::fromStdString(path.string())));
+	EXPECT_FALSE(old->set({{}, "old"}));
+	EXPECT_EQ(nlohmann::json::parse(client.stateSnapshot("camera.devices").toStdString())
+		.at("options")[0].at("value"), "serial-A");
+}
 
 TEST(ServiceClientRuntimeTest, ParameterTypesReadFailuresAndReloadNotificationsAreExplicit) {
 	QTemporaryDir fixture;

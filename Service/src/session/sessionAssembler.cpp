@@ -395,6 +395,13 @@ core::Result<AssembledSession> SessionAssembler::bindRuntime(
 	std::unique_ptr<IInspectionSession> session,
 	const profile::ProductProfile& profile,
 	endpoints::EndpointRegistry& registry, SessionObservers observers) {
+	return bindRuntimeRetained(session, profile, registry, std::move(observers));
+}
+
+core::Result<AssembledSession> SessionAssembler::bindRuntimeRetained(
+	std::unique_ptr<IInspectionSession>& session,
+	const profile::ProductProfile& profile,
+	endpoints::EndpointRegistry& registry, SessionObservers observers) {
 	if (!session || session->sourceCount() != profile.sources.size()) {
 		return failure<AssembledSession>(core::StatusCode::InvalidArgument,
 			"adopted runtime source count must match the profile source array");

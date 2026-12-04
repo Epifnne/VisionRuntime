@@ -7,6 +7,7 @@
 #include "exports/exportContract.hpp"
 
 #include <chrono>
+#include <exception>
 #include <utility>
 #include <nlohmann/json.hpp>
 
@@ -17,6 +18,27 @@ namespace {
 core::Result<void> failure(core::StatusCode code, std::string message) {
 	return core::Result<void>::failure(
 		core::Status::error(code, std::move(message)));
+}
+
+template<typename Callback>
+core::Result<void> lifecycleCall(const char* operation, Callback callback) {
+	try {
+		auto result = callback();
+		if (!result) {
+			visionRuntime::logs::report(result.status().withContext(operation));
+		}
+		return result;
+	} catch (const std::exception& exception) {
+		auto result = failure(core::StatusCode::Internal,
+			std::string(operation) + " threw: " + exception.what());
+		visionRuntime::logs::report(result.status());
+		return result;
+	} catch (...) {
+		auto result = failure(core::StatusCode::Internal,
+			std::string(operation) + " threw a non-standard exception");
+		visionRuntime::logs::report(result.status());
+		return result;
+	}
 }
 
 [[nodiscard]] std::string sessionStatePayload(
@@ -48,7 +70,16 @@ VisionService::VisionService(ProductRuntimeFactory runtimeFactory)
 }
 
 VisionService::~VisionService() {
-	shutdown();
+	auto allowed = checkTeardownThread();
+	if (allowed) {
+		std::lock_guard lock(lifecycleMutex_);
+		allowed = lifecycleCall("service destruction", [this] { return shutdownImpl(); });
+	}
+	if (!allowed) {
+		visionRuntime::logs::report(allowed.status());
+		// Releasing a still active application's members would be a use-after-free.
+		std::terminate();
+	}
 }
 
 VisionService::VisionService(ProductApplicationFactory applicationFactory)
@@ -58,20 +89,70 @@ VisionService::VisionService(ProductApplicationFactory applicationFactory)
 
 core::Result<void> VisionService::loadProfile(
 	const std::filesystem::path& path) {
+	auto allowed = checkTeardownThread();
+	if (!allowed) {
+		return allowed;
+	}
+	std::lock_guard lock(lifecycleMutex_);
+	auto loaded = lifecycleCall("profile load", [this, &path] {
+		return loadProfileImpl(path);
+	});
+	if (!loaded) {
+		auto rolledBack = lifecycleCall("profile rollback", [this] { return shutdownImpl(); });
+		if (!rolledBack) {
+			return rolledBack;
+		}
+	}
+	return loaded;
+}
+
+core::Result<void> VisionService::checkTeardownThread() const {
 	if (dispatcher_.isDispatcherThread()) {
 		return failure(core::StatusCode::InvalidState,
 			"load/recover must run outside endpoint subscription callbacks");
 	}
-	auto loaded = loadProfileImpl(path);
+	const auto work = productWork_.load();
+	if (endpoints::OperationAdmission::isOperationThread() ||
+		(work && work->isWorkThread())) {
+		return failure(core::StatusCode::InvalidState,
+			"load/recover/shutdown must run outside admitted handlers and product work callbacks");
+	}
+	return core::Result<void>::success();
+}
+
+core::Result<void> VisionService::recover(
+	const std::shared_ptr<endpoints::OperationAdmission>& admission) {
+	auto allowed = checkTeardownThread();
+	if (!allowed) {
+		return allowed;
+	}
+	std::lock_guard lock(lifecycleMutex_);
+	if (admission_.load() != admission || admission->retired()) {
+		return failure(core::StatusCode::InvalidState,
+			"recovery belongs to a retired application");
+	}
+	if (sessionController_.state() != session::SessionLifecycle::Idle) {
+		return failure(core::StatusCode::InvalidState,
+			"stop the session and wait for idle before recovering");
+	}
+	const auto path = profilePath_;
+	auto loaded = lifecycleCall("profile recovery", [this, &path] {
+		return loadProfileImpl(path);
+	});
 	if (!loaded) {
-		visionRuntime::logs::report(loaded.status());
-		shutdown();
+		auto rolledBack = lifecycleCall("recovery rollback", [this] { return shutdownImpl(); });
+		if (!rolledBack) {
+			return rolledBack;
+		}
 	}
 	return loaded;
 }
 
 core::Result<void> VisionService::loadProfileImpl(const std::filesystem::path& path) {
-	shutdown();
+	auto stopped = shutdownImpl();
+	if (!stopped) {
+		return stopped;
+	}
 	auto profile = profile::ProfileLoader::load(path);
 	if (!profile) {
 		return failure(profile.status().code(),
@@ -88,6 +169,9 @@ core::Result<void> VisionService::loadProfileImpl(const std::filesystem::path& p
 	metrics_.reset();
 	streamBindings_.reset();
 	timedPipeline_ = nullptr;
+	auto admission = std::make_shared<endpoints::OperationAdmission>();
+	admission_.store(admission);
+	registry_.setOperationAdmission(admission);
 
 	auto registered = registerCoreEndpoints();
 	if (!registered) {
@@ -116,16 +200,20 @@ core::Result<void> VisionService::loadProfileImpl(const std::filesystem::path& p
 						return core::Result<std::unique_ptr<session::IInspectionSession>>::failure(
 							application.status());
 					}
+					// Adopt before binding can fail: rollback must retain both
+					// session and work through cancellation, joining and drain.
+					pendingSession_ = std::move(application->session);
+					productWork_.store(std::move(application->workLifecycle));
 					productExports_ = std::make_unique<exports::BusinessExports>(
 						std::move(application->exports));
 					expectedProductManifest_ = std::move(application->expectedManifest);
-					auto exported = productExports_->registerWith(registry_);
+					auto exported = productExports_->registerWith(registry_, true);
 					if (!exported) {
 						return core::Result<std::unique_ptr<session::IInspectionSession>>::failure(
 							exported.status());
 					}
 					return core::Result<std::unique_ptr<session::IInspectionSession>>::success(
-						std::move(application->session));
+						std::move(pendingSession_));
 				}
 				return runtimeFactory_(profile_, registry_);
 			} catch (const std::exception& exception) {
@@ -140,6 +228,7 @@ core::Result<void> VisionService::loadProfileImpl(const std::filesystem::path& p
 			visionRuntime::logs::report(runtime.status());
 			return core::Result<session::AssembledSession>::failure(runtime.status());
 		}
+		pendingSession_ = std::move(runtime).value();
 		session::SessionObservers observers;
 		observers.sourceFault = sourceFaultObserver;
 		if (applicationFactory_) {
@@ -150,7 +239,7 @@ core::Result<void> VisionService::loadProfileImpl(const std::filesystem::path& p
 		} else {
 			observers.result = observeOutcome;
 		}
-		return session::SessionAssembler::bindRuntime(std::move(runtime).value(),
+		return session::SessionAssembler::bindRuntimeRetained(pendingSession_,
 			profile_, registry_, std::move(observers));
 	}();
 	if (!assembled) {
@@ -188,6 +277,7 @@ core::Result<void> VisionService::loadProfileImpl(const std::filesystem::path& p
 	}
 
 	profileLoaded_ = true;
+	admission->open();
 	metrics_.publishSessionState();
 	metrics_.publishSummary();
 	return core::Result<void>::success();
@@ -218,23 +308,88 @@ std::string VisionService::exportManifest() const {
 }
 
 void VisionService::shutdown() noexcept {
+	auto allowed = checkTeardownThread();
+	if (allowed) {
+		std::lock_guard lock(lifecycleMutex_);
+		allowed = lifecycleCall("service shutdown", [this] { return shutdownImpl(); });
+	}
+	if (!allowed) {
+		visionRuntime::logs::report(allowed.status());
+	}
+}
+
+core::Result<void> VisionService::requestProductStop(
+	visionRuntime::executor::StopMode mode) {
+	const auto work = productWork_.load();
+	{
+		std::lock_guard lock(sessionAdmissionMutex_);
+		const auto admission = admission_.load();
+		if (admission && work) {
+			admission->closeWork();
+		}
+		sessionController_.requestStop(mode);
+	}
+	if (!work) {
+		return core::Result<void>::success();
+	}
+	return lifecycleCall("product requestStop", [&work] { return work->requestStop(); });
+}
+
+core::Result<void> VisionService::shutdownImpl() {
+	const auto admission = admission_.load();
+	if (admission) {
+		admission->closeCommands();
+	}
+	if (pendingSession_) {
+		pendingSession_->requestStop(visionRuntime::executor::StopMode::Immediate);
+	}
+	auto cancelled = requestProductStop(visionRuntime::executor::StopMode::Immediate);
+	{
+		std::lock_guard lock(metricsThreadMutex_);
+		metricsThread_.request_stop();
+	}
+	// Cancellation precedes every join, including handlers blocked on product
+	// cancellation. No registry/binding mutex is held while calling user code.
+	if (admission) {
+		admission->waitWork();
+	}
+	const auto work = productWork_.load();
+	auto waited = work ? lifecycleCall("product wait", [&work] { return work->wait(); })
+		: core::Result<void>::success();
+	sessionController_.waitForIdle();
+	auto pendingWaited = pendingSession_
+		? lifecycleCall("unconfigured session wait", [this] {
+			pendingSession_->wait();
+			return core::Result<void>::success();
+		}) : core::Result<void>::success();
 	{
 		std::lock_guard lock(metricsThreadMutex_);
 		metricsThread_ = {};
 	}
-	sessionController_.requestStop(
-		visionRuntime::executor::StopMode::Immediate);
-	sessionController_.waitForIdle();
+	if (!cancelled || !waited || !pendingWaited) {
+		// Keep the closed generation intact; a control caller may retry. Never
+		// turn a failed quiescence certificate into successful resource release.
+		return !cancelled ? cancelled : !waited ? waited : pendingWaited;
+	}
+	if (admission) {
+		admission->retire();
+		admission->wait();
+	}
 	if (productExports_) {
 		productExports_->disconnect();
 	}
 	dispatcher_.drain();
 	registry_.clear();
 	sessionController_.releaseSession();
+	pendingSession_.reset();
 	productExports_.reset();
+	productWork_.store(nullptr);
+	admission_.store(nullptr);
 	expectedProductManifest_.clear();
 	profileLoaded_ = false;
 	timedPipeline_ = nullptr;
+	streamBindings_.reset();
+	return core::Result<void>::success();
 }
 
 void VisionService::metricsPublishSummary() noexcept {
@@ -247,8 +402,15 @@ core::Result<void> VisionService::registerCoreEndpoints() {
 		.name = "session.start",
 		.description = "start the detection session",
 		.accessLevel = endpoints::AccessLevel::Operator,
-		.invoke = [this] {
-		auto started = sessionController_.start();
+		.invoke = [this, admission = admission_.load()] {
+			auto started = [&] {
+				std::lock_guard lock(sessionAdmissionMutex_);
+				if (!admission->acceptingWork()) {
+					return failure(core::StatusCode::InvalidState,
+						"application no longer accepts session starts");
+				}
+				return sessionController_.start();
+			}();
 			metrics_.publishSessionState();
 			if (started &&
 				sessionController_.state() == session::SessionLifecycle::Running) {
@@ -279,38 +441,34 @@ core::Result<void> VisionService::registerCoreEndpoints() {
 		return registered;
 	}
 
-	registered = registry_.registerCommand({
+	registered = registry_.registerControlCommand({
 		.name = "session.recover",
 		.description = "reload the profile and recreate camera/model resources; does not start detection",
 		.accessLevel = endpoints::AccessLevel::Engineer,
-		.invoke = [this] {
-			if (sessionController_.state() != session::SessionLifecycle::Idle) {
+		.invoke = [this, admission = admission_.load()] {
+			if (admission->retired()) {
 				return failure(core::StatusCode::InvalidState,
-					"stop the session and wait for idle before recovering");
+					"recovery belongs to a retired application");
 			}
-			const auto path = profilePath_;
-			return loadProfile(path);
+			return recover(admission);
 		},
-	});
+	}, false);
 	if (!registered) {
 		return registered;
 	}
 
-	registered = registry_.registerCommand({
+	registered = registry_.registerControlCommand({
 		.name = "session.stop",
 		.description = "request a graceful stop of the running session",
 		.accessLevel = endpoints::AccessLevel::Operator,
 		.invoke = [this] {
-			// Interrupt live publishing before the run drains; the final
-			// summary/performance (published when the control thread finishes)
-			// must not be overwritten by a racing live tick.
 			{
 				std::lock_guard lock(metricsThreadMutex_);
-				metricsThread_ = {};
+				metricsThread_.request_stop();
 			}
-			sessionController_.requestStop();
+			auto cancelled = requestProductStop();
 			metrics_.publishSessionState();
-			return core::Result<void>::success();
+			return cancelled;
 		},
 	});
 	if (!registered) {

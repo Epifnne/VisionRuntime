@@ -8,10 +8,8 @@
 #include "camera/iCameraDevice.hpp"
 
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace visionService {
@@ -42,14 +40,7 @@ public:
 		visionRuntime::camera::ICameraDevice* device, bool allowsDirectTrigger = true);
 
 private:
-	struct DeviceEntry {
-		visionRuntime::camera::ICameraDevice* device = nullptr;
-		bool allowsDirectTrigger = true;
-	};
-
 	endpoints::EndpointRegistry& registry_;
-	mutable std::mutex mutex_;
-	std::unordered_map<std::string, DeviceEntry> devices_;
 };
 
 } // namespace camera

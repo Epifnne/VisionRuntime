@@ -2,7 +2,8 @@
 
 namespace visionService::exports {
 
-core::Result<void> BusinessExports::registerWith(endpoints::EndpointRegistry& registry) {
+core::Result<void> BusinessExports::registerWith(endpoints::EndpointRegistry& registry,
+	bool retainOnFailure) {
 	if (binding_) {
 		return detail::failure<void>(core::StatusCode::InvalidState,
 			"business exports are already registered");
@@ -33,7 +34,7 @@ core::Result<void> BusinessExports::registerWith(endpoints::EndpointRegistry& re
 		result = add(streams_, &endpoints::EndpointRegistry::registerStream,
 			[](const auto& endpoint) { return endpoint.name; });
 	}
-	if (!result) {
+	if (!result && !retainOnFailure) {
 		for (const auto& name : registered) {
 			auto removed = registry.remove(name);
 			if (!removed) {
@@ -47,7 +48,7 @@ core::Result<void> BusinessExports::registerWith(endpoints::EndpointRegistry& re
 	for (const auto& connect : connectors_) {
 		connect(binding_);
 	}
-	return core::Result<void>::success();
+	return result;
 }
 
 void BusinessExports::disconnect() noexcept {

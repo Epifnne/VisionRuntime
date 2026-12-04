@@ -55,6 +55,30 @@ TestCase {
 		compare(serviceClient.writes[1].value, false);
 	}
 
+	function test_structuredProductCameraOptionsUseTheExistingDropdown() {
+		verify(serviceClient.loadCameraProduct());
+		var form = createControl({type: "parameterSelect", endpoint: "camera.serial",
+			optionsEndpoint: "camera.devices"});
+		var combo = findChild(form, "parameterSelect");
+		compare(combo.currentText, "Model (serial-A)");
+		var snapshot = JSON.parse(serviceClient.stateSnapshot("camera.devices"));
+		compare(snapshot.error, "");
+		compare(typeof snapshot.options[0].value, "string");
+		combo.activated(1);
+		compare(serviceClient.readParameter("camera.serial"), "serial-B");
+		compare(serviceClient.writes.length, 1);
+		compare(typeof serviceClient.writes[0].value, "string");
+		verify(serviceClient.publishCameraOptions(true));
+		tryVerify(function() { return form.choiceOptions.length === 0; });
+		snapshot = JSON.parse(serviceClient.stateSnapshot("camera.devices"));
+		compare(snapshot.error, "enumeration failed");
+		verify(!combo.enabled);
+		compare(serviceClient.readParameter("camera.serial"), "serial-B");
+		verify(serviceClient.publishCameraOptions(false));
+		tryCompare(combo, "currentIndex", 1);
+		compare(serviceClient.writes.length, 1);
+	}
+
 	function test_dynamicOptionsOfflineEmptyAndRejectedWrite() {
 		var form = createControl({type: "parameterSelect", endpoint: "camera",
 			optionsEndpoint: "devices"});

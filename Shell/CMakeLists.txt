@@ -41,8 +41,10 @@ target_compile_definitions(visionShell PRIVATE
 )
 if(BUILD_TESTING)
 	find_package(Qt6 REQUIRED COMPONENTS QuickTest)
-	qt_add_executable(parameterControlsTest tests/parameterControlsTest.cpp)
-	target_link_libraries(parameterControlsTest PRIVATE Qt6::QuickTest Qt6::Quick)
+	qt_add_executable(parameterControlsTest tests/parameterControlsTest.cpp
+		src/serviceClient.cpp include/serviceClient.hpp)
+	target_include_directories(parameterControlsTest PRIVATE include)
+	target_link_libraries(parameterControlsTest PRIVATE visionService Qt6::QuickTest Qt6::Quick)
 	if(MSVC)
 		target_compile_options(parameterControlsTest PRIVATE /EHsc)
 	endif()

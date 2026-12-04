@@ -21,6 +21,25 @@ namespace visionShell {
 
 namespace {
 
+QVariantMap stateFieldMetadata(const visionService::endpoints::StateField& field) {
+	using namespace visionService::endpoints;
+	QVariantMap metadata{
+		{"valueType", QString::fromStdString(std::string(stateValueTypeName(field)))},
+		{"description", QString::fromStdString(field.description)},
+		{"unit", QString::fromStdString(field.unit)}};
+	if (field.nullable) metadata["nullable"] = true;
+	if (field.kind == StateValueKind::Object) {
+		QVariantMap properties;
+		for (const auto& child : field.properties) {
+			properties.insert(QString::fromStdString(child.name), stateFieldMetadata(child));
+		}
+		metadata["properties"] = std::move(properties);
+	} else if (field.kind == StateValueKind::Array) {
+		metadata["items"] = stateFieldMetadata(field.items.at(0));
+	}
+	return metadata;
+}
+
 // GUI snapshots must not retain camera SDK buffer leases across recovery.
 [[nodiscard]] QImage copyPixels(
 	const visionRuntime::vision::Frame& frame, QImage::Format format) {
@@ -147,11 +166,7 @@ QVariantList ServiceClient::states() const {
 		map["accessLevel"] = static_cast<int>(descriptor.accessLevel);
 		QVariantMap fields;
 		for (const auto& field : descriptor.fields) {
-			fields.insert(QString::fromStdString(field.name), QVariantMap{
-				{"valueType", QString::fromStdString(std::string(
-					visionService::endpoints::parameterTypeName(field.type)))},
-				{"description", QString::fromStdString(field.description)},
-				{"unit", QString::fromStdString(field.unit)}});
+			fields.insert(QString::fromStdString(field.name), stateFieldMetadata(field));
 		}
 		map["fields"] = fields;
 		result.append(map);

@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -32,6 +33,261 @@ StateSchema<Measurement> measurementSchema() {
 		.field("accepted", &Measurement::accepted)
 		.field("part", &Measurement::part);
 	return schema;
+}
+
+struct CameraOption {
+	std::string label;
+	std::string value;
+};
+
+struct CameraOptions {
+	std::vector<CameraOption> options;
+	std::string error;
+};
+
+StateSchema<CameraOptions> cameraOptionsSchema() {
+	StateSchema<CameraOption> option;
+	option.field("label", &CameraOption::label).field("value", &CameraOption::value);
+	StateSchema<CameraOptions> schema;
+	schema.array("options", &CameraOptions::options, std::move(option))
+		.field("error", &CameraOptions::error);
+	return schema;
+}
+
+struct ViewResult {
+	int cameraIndex = 0;
+	int frameIndex = 0;
+	std::string state = "NotEvaluated";
+	std::string decision = "Undetermined";
+	std::string reason;
+	int regionCount = 0;
+	std::optional<double> confidence;
+};
+
+struct DetectionResult {
+	std::string item = "Stain";
+	std::string execution = "NotEvaluated";
+	std::string decision = "Undetermined";
+	std::string reason;
+	std::vector<ViewResult> views;
+	std::vector<double> scores;
+};
+
+struct PartResult {
+	std::string part = "Head";
+	std::string execution = "NotEvaluated";
+	std::string decision = "Undetermined";
+	std::string reason;
+	std::vector<DetectionResult> detections;
+};
+
+struct WorkpieceResult {
+	std::string workpieceId = "batch-id";
+	std::string execution = "NotEvaluated";
+	std::string decision = "Undetermined";
+	std::string reason = "No complete inspection is available";
+	std::vector<PartResult> parts;
+	std::optional<PartResult> incompletePart;
+};
+
+StateSchema<ViewResult> viewSchema() {
+	StateSchema<ViewResult> schema;
+	schema.field("cameraIndex", &ViewResult::cameraIndex)
+		.field("frameIndex", &ViewResult::frameIndex)
+		.field("state", &ViewResult::state)
+		.field("decision", &ViewResult::decision)
+		.field("reason", &ViewResult::reason)
+		.field("regionCount", &ViewResult::regionCount)
+		.field("confidence", &ViewResult::confidence);
+	return schema;
+}
+
+StateSchema<PartResult> partSchema() {
+	StateSchema<DetectionResult> detection;
+	detection.field("item", &DetectionResult::item)
+		.field("execution", &DetectionResult::execution)
+		.field("decision", &DetectionResult::decision)
+		.field("reason", &DetectionResult::reason)
+		.array("views", &DetectionResult::views, viewSchema())
+		.array("scores", &DetectionResult::scores);
+	StateSchema<PartResult> part;
+	part.field("part", &PartResult::part)
+		.field("execution", &PartResult::execution)
+		.field("decision", &PartResult::decision)
+		.field("reason", &PartResult::reason)
+		.array("detections", &PartResult::detections, std::move(detection));
+	return part;
+}
+
+StateSchema<WorkpieceResult> workpieceSchema() {
+	StateSchema<WorkpieceResult> schema;
+	schema.field("workpieceId", &WorkpieceResult::workpieceId)
+		.field("execution", &WorkpieceResult::execution)
+		.field("decision", &WorkpieceResult::decision)
+		.field("reason", &WorkpieceResult::reason)
+		.array("parts", &WorkpieceResult::parts, partSchema())
+		.object("incompletePart", &WorkpieceResult::incompletePart, partSchema());
+	return schema;
+}
+
+TEST(BusinessExportsTest, NestedWorkpiecesAndNullsPublishImmutableValidatedSnapshots) {
+	endpoints::EndpointDispatcher dispatcher;
+	endpoints::EndpointRegistry registry(dispatcher);
+	BusinessExports exports;
+	auto state = exports.state({.name = "workpiece.result"}, workpieceSchema(), WorkpieceResult{});
+	ASSERT_TRUE(state);
+	ASSERT_TRUE(exports.registerWith(registry));
+	auto initial = registry.stateSnapshot("workpiece.result");
+	ASSERT_TRUE(initial);
+	EXPECT_TRUE(nlohmann::json::parse(initial->payload).at("incompletePart").is_null());
+	std::vector<endpoints::StateSnapshot> notifications;
+	ASSERT_TRUE(registry.subscribeState("workpiece.result",
+		[&](const auto& snapshot) { notifications.push_back(snapshot); }));
+	WorkpieceResult result;
+	DetectionResult detection;
+	detection.views.push_back({});
+	detection.scores = {0.25, 0.5};
+	PartResult part;
+	part.detections.push_back(detection);
+	result.parts.push_back(part);
+	ASSERT_TRUE(state.value()->set(result));
+	result.parts.front().detections.front().views.front().confidence = 0.75;
+	result.incompletePart = part;
+	result.workpieceId = "next-batch";
+	ASSERT_TRUE(state.value()->set(result));
+	dispatcher.drain();
+	ASSERT_EQ(notifications.size(), 2U);
+	const auto first = nlohmann::json::parse(notifications.front().payload);
+	EXPECT_EQ(first.at("workpieceId"), "batch-id");
+	EXPECT_TRUE(first.at("parts")[0].at("detections")[0].at("views")[0].at("confidence").is_null());
+	EXPECT_TRUE(first.at("incompletePart").is_null());
+	const auto last = nlohmann::json::parse(notifications.back().payload);
+	EXPECT_EQ(last.at("parts")[0].at("detections")[0].at("scores"), (nlohmann::json{0.25, 0.5}));
+	EXPECT_EQ(last.at("parts")[0].at("detections")[0].at("views")[0].at("confidence"), 0.75);
+	EXPECT_TRUE(last.at("incompletePart").is_object());
+	const auto before = registry.stateSnapshot("workpiece.result").value();
+	result.parts[0].detections[0].views[0].confidence = std::numeric_limits<double>::infinity();
+	auto invalid = state.value()->set(result);
+	ASSERT_FALSE(invalid);
+	EXPECT_NE(invalid.status().toString().find(
+		"workpiece.result.parts[0].detections[0].views[0].confidence"), std::string::npos);
+	result.parts[0].detections[0].views[0].confidence.reset();
+	result.parts[0].detections[0].scores[1] = std::numeric_limits<double>::quiet_NaN();
+	EXPECT_FALSE(state.value()->set(result));
+	auto wrong = last;
+	wrong["parts"][0]["detections"][0]["views"][0]["cameraIndex"] = "0";
+	EXPECT_FALSE(registry.publishState("workpiece.result", {0, wrong.dump()}));
+	wrong = last;
+	wrong["parts"][0]["detections"][0]["views"][0].erase("confidence");
+	EXPECT_FALSE(registry.publishState("workpiece.result", {0, wrong.dump()}));
+	dispatcher.drain();
+	EXPECT_EQ(notifications.size(), 2U);
+	EXPECT_EQ(state.value()->snapshot().payload, before.payload);
+	EXPECT_EQ(registry.stateSnapshot("workpiece.result")->payload, before.payload);
+	EXPECT_EQ(registry.stateSnapshot("workpiece.result")->version, before.version);
+	EXPECT_EQ(nlohmann::json::parse(notifications.front().payload), first);
+}
+
+TEST(BusinessExportsTest, EmptyArraysAndNullObjectsDoNotHideInvalidChildDeclarations) {
+	visionService::profile::ProductProfile profile;
+	profile.runtimeProduct = "structured-test";
+	StateSchema<PartResult> duplicate;
+	duplicate.field("part", &PartResult::part).field("part", &PartResult::part);
+	StateSchema<PartResult> emptyName;
+	emptyName.field("", &PartResult::part);
+	for (const auto& child : {duplicate, emptyName, StateSchema<PartResult>{}}) {
+		StateSchema<WorkpieceResult> array;
+		array.array("parts", &WorkpieceResult::parts, child);
+		StateSchema<WorkpieceResult> optional;
+		optional.object("incompletePart", &WorkpieceResult::incompletePart, child);
+		for (const auto& schema : {array, optional}) {
+			BusinessExports bindings;
+			EXPECT_FALSE(bindings.state({.name = "workpiece"}, schema, WorkpieceResult{}));
+			ExportContract contract;
+			static_cast<void>(contract.state({.name = "workpiece"}, schema));
+			EXPECT_FALSE(contract.describe(profile));
+		}
+	}
+}
+
+TEST(BusinessExportsTest, FailedNotificationAdmissionPreservesBothStateSnapshots) {
+	endpoints::EndpointDispatcher dispatcher(0);
+	endpoints::EndpointRegistry registry(dispatcher);
+	BusinessExports exports;
+	auto state = exports.state({.name = "workpiece"}, workpieceSchema(), WorkpieceResult{});
+	ASSERT_TRUE(state);
+	ASSERT_TRUE(exports.registerWith(registry));
+	std::atomic_size_t notifications{0};
+	ASSERT_TRUE(registry.subscribeState("workpiece", [&](const auto&) { ++notifications; }));
+	const auto before = registry.stateSnapshot("workpiece").value();
+	WorkpieceResult next;
+	next.workpieceId = "rejected";
+	auto set = state.value()->set(next);
+	ASSERT_FALSE(set);
+	EXPECT_EQ(set.status().code(), core::StatusCode::QueueFull);
+	EXPECT_EQ(state.value()->snapshot().payload, before.payload);
+	EXPECT_EQ(registry.stateSnapshot("workpiece")->payload, before.payload);
+	EXPECT_EQ(registry.stateSnapshot("workpiece")->version, before.version);
+	dispatcher.drain();
+	EXPECT_EQ(notifications, 0U);
+}
+
+TEST(BusinessExportsTest, NullableScalarFieldsAreExplicitNullInsteadOfDefaultValues) {
+	struct OptionalScalars {
+		std::optional<std::int64_t> count;
+		std::optional<bool> accepted;
+		std::optional<std::string> reason;
+	};
+	StateSchema<OptionalScalars> schema;
+	schema.field("count", &OptionalScalars::count)
+		.field("accepted", &OptionalScalars::accepted)
+		.field("reason", &OptionalScalars::reason);
+	BusinessExports exports;
+	auto state = exports.state({.name = "optional"}, schema, OptionalScalars{});
+	ASSERT_TRUE(state);
+	EXPECT_EQ(nlohmann::json::parse(state.value()->snapshot().payload),
+		(nlohmann::json{{"count", nullptr}, {"accepted", nullptr}, {"reason", nullptr}}));
+	ASSERT_TRUE(state.value()->set({0, false, ""}));
+	EXPECT_EQ(nlohmann::json::parse(state.value()->snapshot().payload),
+		(nlohmann::json{{"count", 0}, {"accepted", false}, {"reason", ""}}));
+	ASSERT_TRUE(state.value()->set({}));
+	EXPECT_TRUE(nlohmann::json::parse(state.value()->snapshot().payload).at("accepted").is_null());
+}
+
+TEST(BusinessExportsTest, RecursiveManifestDeclarationsAreValidatedBeforeContractComparison) {
+	visionService::profile::ProductProfile profile;
+	profile.runtimeProduct = "structured-test";
+	ExportContract contract;
+	static_cast<void>(contract.state({.name = "workpiece"}, workpieceSchema()));
+	auto described = contract.describe(profile);
+	ASSERT_TRUE(described);
+	const auto document = nlohmann::json::parse(described.value());
+	const auto endpoint = std::ranges::find_if(document.at("endpoints"),
+		[](const auto& entry) { return entry.at("name") == "workpiece"; });
+	ASSERT_NE(endpoint, document.at("endpoints").end());
+	const auto& fields = endpoint->at("fields");
+	EXPECT_EQ(fields.at("parts").at("valueType"), "array");
+	EXPECT_EQ(fields.at("parts").at("items").at("valueType"), "object");
+	EXPECT_EQ(fields.at("incompletePart").at("nullable"), true);
+	EXPECT_EQ(fields.at("parts").at("items").at("properties").at("detections")
+		.at("items").at("properties").at("views").at("items").at("properties")
+		.at("confidence").at("nullable"), true);
+	EXPECT_TRUE(validateExportContract(described.value(), described.value()));
+	auto mismatch = document;
+	for (auto& entry : mismatch["endpoints"]) {
+		if (entry.at("name") == "workpiece") {
+			entry["fields"]["parts"]["items"]["properties"]["part"]["valueType"] = "integer";
+		}
+	}
+	auto checked = validateExportContract(described.value(), mismatch.dump());
+	ASSERT_FALSE(checked);
+	EXPECT_EQ(checked.status().code(), core::StatusCode::InvalidState);
+	for (auto& entry : mismatch["endpoints"]) {
+		if (entry.at("name") == "workpiece") entry["fields"]["parts"].erase("items");
+	}
+	checked = validateExportContract(mismatch.dump(), mismatch.dump());
+	ASSERT_FALSE(checked);
+	EXPECT_EQ(checked.status().code(), core::StatusCode::InvalidArgument);
 }
 
 TEST(BusinessExportsTest, MetricsPreserveOptionalWorkpieceCaptureIdentity) {
@@ -76,7 +332,7 @@ TEST(BusinessExportsTest, DeclarationRegistersBindingsAndTheSameFieldSchema) {
 	ASSERT_TRUE(exports.registerWith(registry));
 	EXPECT_FALSE(exports.registerWith(registry));
 	const auto manifest = nlohmann::json::parse(visionService::manifest::exportManifest(registry));
-	EXPECT_EQ(manifest["schemaVersion"]["minor"], 1);
+	EXPECT_EQ(manifest["schemaVersion"]["minor"], 2);
 	for (const auto& endpoint : manifest["endpoints"]) {
 		if (endpoint["name"] == "measure.result") {
 			EXPECT_EQ(endpoint["fields"]["width"]["valueType"], "decimal");
@@ -202,26 +458,37 @@ TEST(BusinessExportsTest, OldStateCannotPublishIntoARecoveredRegistry) {
 }
 
 TEST(BusinessExportsTest, PureContractDescribesFieldsWithoutConstructingAResultOrCallingHandlers) {
+	struct DeviceCalls {
+		int initializeResult = 0;
+	} calls;
 	struct NonDefaultResult {
-		explicit NonDefaultResult(double value) : width(value) {}
+		explicit NonDefaultResult(double value, DeviceCalls& calls) : width(value) {
+			++calls.initializeResult;
+		}
 		double width;
+		std::optional<PartResult> part;
 	};
 	ExportContract contract;
 	StateSchema<NonDefaultResult> schema;
-	schema.field("width", &NonDefaultResult::width, "width", "mm");
+	schema.field("width", &NonDefaultResult::width, "width", "mm")
+		.object("part", &NonDefaultResult::part, partSchema());
 	const auto state = contract.state({.name = "measurement"}, std::move(schema));
+	static_cast<void>(contract.state({.name = "camera.devices"}, cameraOptionsSchema()));
 	const auto parameter = contract.parameter<double>({.name = "threshold", .writable = true});
 	visionService::profile::ProductProfile profile;
 	profile.runtimeProduct = "offline-test";
 	profile.sources.push_back({.id = "unavailable-camera", .type = "camera"});
-	auto description = contract.describe(profile);
+	const auto describeApplication = [&](const auto& input) { return contract.describe(input); };
+	auto description = describeApplication(profile);
 	ASSERT_TRUE(description);
 	const auto document = nlohmann::json::parse(description.value());
 	EXPECT_EQ(document["runtimeProduct"], "offline-test");
 	EXPECT_NE(description->find("\"width\""), std::string::npos);
+	EXPECT_EQ(calls.initializeResult, 0);
 	BusinessExports bindings;
 	EXPECT_FALSE(parameter.bind(bindings, [] { return core::Result<double>::success(1.0); }));
-	EXPECT_TRUE(state.bind(bindings, NonDefaultResult{42}));
+	EXPECT_TRUE(state.bind(bindings, NonDefaultResult{42, calls}));
+	EXPECT_EQ(calls.initializeResult, 1);
 	EXPECT_FALSE(validateExportContract(description.value(), R"({"endpoints":[]})"));
 }
 
@@ -273,6 +540,13 @@ protected:
 			return core::Result<visionService::ProductApplication>::failure(state.status());
 		}
 		lastState = state.value();
+		auto cameraOptions = application.exports.state(
+			{.name = "camera.devices"}, cameraOptionsSchema(),
+			CameraOptions{{{"Model (serial-A)", "serial-A"}}, ""});
+		if (!cameraOptions) {
+			return core::Result<visionService::ProductApplication>::failure(cameraOptions.status());
+		}
+		lastCameraOptions = cameraOptions.value();
 		auto source = camera::FileSource::create({
 			.directory = profile.sources.front().directory.directory, .extensions = {".pgm"}});
 		if (!source) {
@@ -303,7 +577,60 @@ protected:
 	std::filesystem::path root;
 	nlohmann::json document;
 	std::shared_ptr<ExportedState<Measurement>> lastState;
+	std::shared_ptr<ExportedState<CameraOptions>> lastCameraOptions;
 };
+
+TEST_F(BusinessProductFixture, StructuredCameraOptionsBindThroughProductApplicationAndDisconnectOnReload) {
+	visionService::VisionService service([this](const auto& profile) { return create(profile); });
+	ASSERT_TRUE(service.loadProfile(root / "profile.json"));
+	auto snapshot = service.endpoints().stateSnapshot("camera.devices");
+	ASSERT_TRUE(snapshot);
+	const auto initial = nlohmann::json::parse(snapshot->payload);
+	EXPECT_EQ(initial.at("options")[0].at("value"), "serial-A");
+	EXPECT_TRUE(initial.at("error").is_string());
+	auto old = lastCameraOptions;
+	ASSERT_TRUE(lastCameraOptions->set({{}, "enumeration failed"}));
+	snapshot = service.endpoints().stateSnapshot("camera.devices");
+	ASSERT_TRUE(snapshot);
+	EXPECT_EQ(nlohmann::json::parse(snapshot->payload),
+		(nlohmann::json{{"options", nlohmann::json::array()}, {"error", "enumeration failed"}}));
+	ASSERT_TRUE(service.endpoints().invokeCommand("session.recover"));
+	EXPECT_FALSE(old->set({{{"Old", "old-serial"}}, ""}));
+	EXPECT_EQ(nlohmann::json::parse(service.endpoints().stateSnapshot("camera.devices")->payload),
+		initial);
+}
+
+TEST_F(BusinessProductFixture, RuntimeRejectsIncompatibleOrInvalidNestedCameraDeclarations) {
+	for (const bool invalidDeclaration : {false, true}) {
+		visionService::VisionService service([&, this](const auto& profile) {
+			auto application = create(profile);
+			if (!application) return application;
+			ExportContract contract;
+			static_cast<void>(contract.state({.name = "measure.result"}, measurementSchema()));
+			static_cast<void>(contract.state({.name = "camera.devices"}, cameraOptionsSchema()));
+			auto described = contract.describe(profile);
+			if (!described) {
+				return core::Result<visionService::ProductApplication>::failure(described.status());
+			}
+			auto expected = nlohmann::json::parse(described.value());
+			for (auto& endpoint : expected["endpoints"]) {
+				if (endpoint["name"] == "camera.devices") {
+					auto& options = endpoint["fields"]["options"];
+					if (invalidDeclaration) options.erase("items");
+					else options["items"]["properties"]["value"]["valueType"] = "integer";
+				}
+			}
+			application->expectedManifest = expected.dump();
+			return application;
+		});
+		auto loaded = service.loadProfile(root / "profile.json");
+		ASSERT_FALSE(loaded);
+		EXPECT_EQ(loaded.status().code(), invalidDeclaration ?
+			core::StatusCode::InvalidArgument : core::StatusCode::InvalidState);
+		EXPECT_TRUE(service.endpoints().endpointNames().empty());
+		EXPECT_FALSE(lastCameraOptions->set({{}, "stale"}));
+	}
+}
 
 TEST_F(BusinessProductFixture, CustomOpenCvResultsWorkWithoutAModelAndSurviveRecovery) {
 	visionService::VisionService service([this](const auto& profile) { return create(profile); });

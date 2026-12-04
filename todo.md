@@ -170,13 +170,13 @@
 ## 后续候选能力
 
 - [ ] 多个 `RuntimeSession` 共享工作线程池和设备级配额的进程级调度器。
-- [x] 动态 batch 与自动合批（`BatchPipelineExecutor`：maxBatchSize 凑批 + flushTimeout 超时 flush；2026-09-16 起批推理收编进 `Pipeline::inferBatch`，见 `Docs/multiCameraBatchPlan.md`）。
+- [x] 动态 batch 与自动合批（`BatchPipelineExecutor`：maxBatchSize 凑批 + flushTimeout 超时 flush；2026-09-16 起批推理收编进 `Pipeline::inferBatch`，见 [执行模型](Docs/architecture.md#execution-and-ownership)）。
 - [ ] 动态高宽和 TensorRT optimization profile 管理。
 - [ ] CUDA/OpenVINO 设备前后处理及零拷贝。
 - [ ] 多模型 DAG 的真实产品适配与性能验收（类型化图、并行分支、条件节点及终态归并执行已实现，见 M4 扩展）。
 - [ ] 稳定 DLL 插件 ABI 或 Python 扩展。
 - [ ] INT8 校准和量化模型验证。
-- [x] 实现 profile/端点驱动的 visionShell 与 visionDesigner 界面搭建、预览、校验和发布（见 [GUI 计划](Docs/guiShellPlan.md)，阶段 A–D 已实现）；这不是算法 DAG 编辑器。
+- [x] 实现 profile/端点驱动的 visionShell 与 visionDesigner 界面搭建、预览、校验和发布（见 [界面与发布约定](Docs/clickToRunPackagePlan.md)，阶段 A–D 已实现）；这不是算法 DAG 编辑器。
 - [ ] 实现可视化算法流水线/DAG 编辑与调试，不能以现有界面搭建工具代替。
 
 这些项目必须由真实部署需求和 benchmark 数据驱动，不提前进入首版范围。

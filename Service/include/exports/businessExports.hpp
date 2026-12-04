@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
@@ -46,6 +47,27 @@ constexpr endpoints::ParameterType fieldType() {
 	}
 }
 
+template<typename T>
+struct OptionalValue {
+	using Type = T;
+	static constexpr bool nullable = false;
+};
+
+template<typename T>
+struct OptionalValue<std::optional<T>> {
+	using Type = T;
+	static constexpr bool nullable = true;
+};
+
+template<typename T, typename Reader>
+nlohmann::json readOptional(const T& value, const Reader& read) {
+	if constexpr (OptionalValue<T>::nullable) {
+		return value ? read(*value) : nlohmann::json(nullptr);
+	} else {
+		return read(value);
+	}
+}
+
 } // namespace detail
 
 template<typename T>
@@ -54,44 +76,82 @@ public:
 	template<typename Member>
 	StateSchema& field(std::string name, Member T::* member,
 		std::string description = {}, std::string unit = {}) {
-		fields_.push_back({std::move(name), detail::fieldType<Member>(),
-			std::move(description), std::move(unit)});
-		readers_.push_back([member](const T& value) -> core::Result<nlohmann::json> {
-			if constexpr (std::is_floating_point_v<Member>) {
-				if (!std::isfinite(value.*member)) {
-					return detail::failure<nlohmann::json>(core::StatusCode::InvalidArgument,
-						"exported numeric field must be finite");
-				}
-			}
-			return core::Result<nlohmann::json>::success(value.*member);
+		using Value = typename detail::OptionalValue<Member>::Type;
+		fields_.push_back({.name = std::move(name), .type = detail::fieldType<Value>(),
+			.description = std::move(description), .unit = std::move(unit),
+			.nullable = detail::OptionalValue<Member>::nullable});
+		readers_.push_back([member](const T& value) {
+			return detail::readOptional(value.*member,
+				[](const auto& scalar) { return nlohmann::json(scalar); });
 		});
 		return *this;
 	}
 
-	[[nodiscard]] core::Result<std::string> encode(const T& value) const {
-		nlohmann::json document = nlohmann::json::object();
-		std::unordered_set<std::string> names;
-		if (fields_.empty()) {
-			return detail::failure<std::string>(core::StatusCode::InvalidArgument,
-				"exported state requires at least one declared field");
-		}
-		for (std::size_t index = 0; index < fields_.size(); ++index) {
-			const auto& name = fields_[index].name;
-			if (name.empty() || !names.insert(name).second) {
-				return detail::failure<std::string>(core::StatusCode::InvalidArgument,
-					"exported state field names must be nonempty and unique");
+	template<typename Member>
+	StateSchema& object(std::string name, Member T::* member,
+		StateSchema<typename detail::OptionalValue<Member>::Type> schema,
+		std::string description = {}) {
+		fields_.push_back({.name = std::move(name), .description = std::move(description),
+			.kind = endpoints::StateValueKind::Object,
+			.nullable = detail::OptionalValue<Member>::nullable,
+			.properties = schema.fields()});
+		readers_.push_back([member, schema = std::move(schema)](const T& value) {
+			return detail::readOptional(value.*member,
+				[&](const auto& object) { return schema.read(object); });
+		});
+		return *this;
+	}
+
+	template<typename Element>
+	StateSchema& array(std::string name, std::vector<Element> T::* member,
+		std::string description = {}, std::string unit = {}) {
+		using Value = typename detail::OptionalValue<Element>::Type;
+		endpoints::StateField item{.type = detail::fieldType<Value>(),
+			.unit = std::move(unit), .nullable = detail::OptionalValue<Element>::nullable};
+		fields_.push_back({.name = std::move(name), .description = std::move(description),
+			.kind = endpoints::StateValueKind::Array, .items = {std::move(item)}});
+		readers_.push_back([member](const T& value) {
+			auto array = nlohmann::json::array();
+			for (const auto& element : value.*member) {
+				array.push_back(detail::readOptional(element,
+					[](const auto& scalar) { return nlohmann::json(scalar); }));
 			}
-			auto field = readers_[index](value);
-			if (!field) {
-				return core::Result<std::string>::failure(field.status().withContext(name));
+			return array;
+		});
+		return *this;
+	}
+
+	template<typename Element>
+	StateSchema& array(std::string name, std::vector<Element> T::* member,
+		StateSchema<typename detail::OptionalValue<Element>::Type> schema,
+		std::string description = {}) {
+		endpoints::StateField item{.kind = endpoints::StateValueKind::Object,
+			.nullable = detail::OptionalValue<Element>::nullable, .properties = schema.fields()};
+		fields_.push_back({.name = std::move(name), .description = std::move(description),
+			.kind = endpoints::StateValueKind::Array, .items = {std::move(item)}});
+		readers_.push_back([member, schema = std::move(schema)](const T& value) {
+			auto array = nlohmann::json::array();
+			for (const auto& element : value.*member) {
+				array.push_back(detail::readOptional(element,
+					[&](const auto& object) { return schema.read(object); }));
 			}
-			document[name] = std::move(field).value();
-		}
+			return array;
+		});
+		return *this;
+	}
+
+	[[nodiscard]] core::Result<std::string> encode(const T& value,
+		std::string_view path = "state") const {
+		auto declared = endpoints::validateStateFields(fields_, path);
+		if (!declared) return core::Result<std::string>::failure(declared.status());
 		try {
+			auto document = read(value);
+			auto valid = endpoints::validateStateValue(fields_, document, path);
+			if (!valid) return core::Result<std::string>::failure(valid.status());
 			return core::Result<std::string>::success(document.dump());
 		} catch (const nlohmann::json::exception& exception) {
 			return detail::failure<std::string>(core::StatusCode::InvalidArgument,
-				std::string("exported state encoding failed: ") + exception.what());
+				std::string(path) + ": exported state encoding failed: " + exception.what());
 		}
 	}
 
@@ -100,8 +160,17 @@ public:
 	}
 
 private:
+	template<typename> friend class StateSchema;
+	[[nodiscard]] nlohmann::json read(const T& value) const {
+		auto document = nlohmann::json::object();
+		for (std::size_t index = 0; index < fields_.size(); ++index) {
+			document[fields_[index].name] = readers_[index](value);
+		}
+		return document;
+	}
+
 	std::vector<endpoints::StateDescriptor::Field> fields_;
-	std::vector<std::function<core::Result<nlohmann::json>(const T&)>> readers_;
+	std::vector<std::function<nlohmann::json(const T&)>> readers_;
 };
 
 class BusinessExports;
@@ -132,7 +201,7 @@ template<typename T>
 class ExportedState {
 public:
 	[[nodiscard]] core::Result<void> set(const T& value) {
-		auto encoded = schema_.encode(value);
+		auto encoded = schema_.encode(value, name_);
 		if (!encoded) {
 			return core::Result<void>::failure(encoded.status());
 		}
@@ -154,12 +223,13 @@ public:
 
 private:
 	friend class BusinessExports;
-	ExportedState(StateSchema<T> schema, std::string payload)
-		: schema_(std::move(schema)), payload_(std::move(payload)) {}
+	ExportedState(StateSchema<T> schema, std::string payload, std::string name)
+		: schema_(std::move(schema)), payload_(std::move(payload)), name_(std::move(name)) {}
 
 	StateSchema<T> schema_;
 	mutable std::mutex mutex_;
 	std::string payload_;
+	std::string name_;
 	std::function<core::Result<void>(endpoints::StateSnapshot)> publisher_;
 };
 
@@ -226,12 +296,12 @@ public:
 	template<typename T>
 	[[nodiscard]] core::Result<std::shared_ptr<ExportedState<T>>> state(
 		endpoints::StateDescriptor descriptor, StateSchema<T> schema, const T& initial) {
-		auto payload = schema.encode(initial);
+		auto payload = schema.encode(initial, descriptor.name);
 		if (!payload) {
 			return core::Result<std::shared_ptr<ExportedState<T>>>::failure(payload.status());
 		}
 		auto state = std::shared_ptr<ExportedState<T>>(
-			new ExportedState<T>(std::move(schema), std::move(payload).value()));
+			new ExportedState<T>(std::move(schema), std::move(payload).value(), descriptor.name));
 		states_.push_back({
 			.name = descriptor.name,
 			.description = std::move(descriptor.description),
@@ -256,7 +326,9 @@ public:
 		return core::Result<std::shared_ptr<ExportedState<T>>>::success(std::move(state));
 	}
 
-	[[nodiscard]] core::Result<void> registerWith(endpoints::EndpointRegistry& registry);
+	/// Service retains partial bindings until ordered lifecycle rollback.
+	[[nodiscard]] core::Result<void> registerWith(endpoints::EndpointRegistry& registry,
+		bool retainOnFailure = false);
 	void disconnect() noexcept;
 
 private:

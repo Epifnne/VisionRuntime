@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <future>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -103,6 +104,93 @@ TEST_F(RegistryFixture, PublishesTheExactSuppliedOutcomeRatherThanALaterSnapshot
 	ASSERT_TRUE(registry.publishState("inspection.result", {0, "frame-2"}));
 	dispatcher.drain();
 	EXPECT_EQ(payloads, (std::vector<std::string>{"frame-1", "frame-2"}));
+}
+
+TEST_F(RegistryFixture, DeclaredStateProvidersAndPublicationsRequireRecursivePayloads) {
+	using visionService::endpoints::StateField;
+	using visionService::endpoints::StateValueKind;
+	const std::vector<StateField> fields{
+		{.name = "object", .kind = StateValueKind::Object, .nullable = true,
+			.properties = {{.name = "count", .type = ParameterType::Integer}}},
+		{.name = "values", .kind = StateValueKind::Array,
+			.items = {{.type = ParameterType::Decimal}}}};
+	std::string payload = R"({"object":null,"values":[]})";
+	ASSERT_TRUE(registry.registerState({
+		.name = "typed", .current = [&] { return StateSnapshot{0, payload}; }, .fields = fields}));
+	std::vector<StateSnapshot> delivered;
+	ASSERT_TRUE(registry.subscribeState("typed",
+		[&](const auto& snapshot) { delivered.push_back(snapshot); }));
+	payload = R"({"object":{"count":1},"values":[1.25]})";
+	ASSERT_TRUE(registry.publishState("typed"));
+	const auto before = registry.stateSnapshot("typed").value();
+	for (const auto& invalid : {
+		R"({"object":{"count":"1"},"values":[]})",
+		R"({"object":{"count":1.5},"values":[]})",
+		R"({"object":{"count":1,"extra":true},"values":[]})",
+		R"({"values":[]})",
+		R"({"object":null,"values":[null]})",
+		R"({"object":null,"values":["1"]})",
+		R"({"object":null,"values":{}})",
+		R"({"object":null,"values":[1e999]})",
+		R"([])", "invalid JSON"}) {
+		payload = invalid;
+		EXPECT_FALSE(registry.publishState("typed"));
+		EXPECT_FALSE(registry.publishState("typed", {0, payload}));
+		EXPECT_EQ(registry.stateSnapshot("typed")->payload, before.payload);
+		EXPECT_EQ(registry.stateSnapshot("typed")->version, before.version);
+	}
+	auto checked = visionService::endpoints::validateStateValue(fields,
+		nlohmann::json{{"object", nullptr},
+			{"values", {std::numeric_limits<double>::infinity()}}}, "typed");
+	ASSERT_FALSE(checked);
+	EXPECT_NE(checked.status().toString().find("typed.values[0]"), std::string::npos);
+	dispatcher.drain();
+	ASSERT_EQ(delivered.size(), 1U);
+	EXPECT_EQ(delivered.front().payload, before.payload);
+	EXPECT_FALSE(registry.registerState({
+		.name = "bad-initial", .current = [] { return StateSnapshot{0, "{}"}; }, .fields = fields}));
+	EXPECT_FALSE(registry.contains("bad-initial"));
+}
+
+TEST_F(RegistryFixture, InvalidElementDeclarationsAreRejectedBeforeReadingEmptyOrNullValues) {
+	using visionService::endpoints::StateField;
+	using visionService::endpoints::StateValueKind;
+	const StateField duplicate{.kind = StateValueKind::Object,
+		.properties = {{.name = "value"}, {.name = "value"}}};
+	const StateField empty{.kind = StateValueKind::Object, .properties = {{.name = ""}}};
+	int reads = 0;
+	for (const auto& invalid : {duplicate, empty, StateField{.kind = StateValueKind::Array},
+		StateField{.properties = {{.name = "not-scalar"}}}}) {
+		auto array = StateField{.name = "values", .kind = StateValueKind::Array, .items = {invalid}};
+		EXPECT_FALSE(registry.registerState({
+			.name = "invalid", .current = [&] { ++reads; return StateSnapshot{0, R"({"values":[]})"}; },
+			.fields = {array}}));
+		auto optional = invalid;
+		optional.name = "object";
+		optional.nullable = true;
+		EXPECT_FALSE(registry.registerState({
+			.name = "invalid", .current = [&] { ++reads; return StateSnapshot{0, R"({"object":null})"}; },
+			.fields = {optional}}));
+	}
+	EXPECT_EQ(reads, 0);
+}
+
+TEST(EndpointRegistryTest, FailedPublicationCannotAdvanceTheAdmittedSnapshot) {
+	EndpointDispatcher dispatcher(0);
+	EndpointRegistry registry(dispatcher);
+	std::string payload = R"({"count":1})";
+	ASSERT_TRUE(registry.registerState({
+		.name = "typed", .current = [&] { return StateSnapshot{0, payload}; },
+		.fields = {{.name = "count", .type = ParameterType::Integer}}}));
+	std::atomic_size_t notifications{0};
+	ASSERT_TRUE(registry.subscribeState("typed", [&](const auto&) { ++notifications; }));
+	const auto before = registry.stateSnapshot("typed").value();
+	payload = R"({"count":2})";
+	EXPECT_FALSE(registry.publishState("typed"));
+	EXPECT_EQ(registry.stateSnapshot("typed")->payload, before.payload);
+	EXPECT_EQ(registry.stateSnapshot("typed")->version, before.version);
+	dispatcher.drain();
+	EXPECT_EQ(notifications, 0U);
 }
 
 TEST_F(RegistryFixture, RejectsDuplicateEndpointNames) {

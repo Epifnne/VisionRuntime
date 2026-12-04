@@ -61,6 +61,12 @@ public:
 		const profile::ProductProfile& profile,
 		endpoints::EndpointRegistry& registry,
 		SessionObservers observers);
+	/// On binding failure the caller retains ownership for ordered rollback.
+	[[nodiscard]] static core::Result<AssembledSession> bindRuntimeRetained(
+		std::unique_ptr<IInspectionSession>& session,
+		const profile::ProductProfile& profile,
+		endpoints::EndpointRegistry& registry,
+		SessionObservers observers);
 };
 
 } // namespace visionService::session

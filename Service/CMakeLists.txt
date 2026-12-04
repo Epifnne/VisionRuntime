@@ -2,6 +2,7 @@ add_library(visionService STATIC
 	src/camera/cameraService.cpp
 	src/endpoints/endpointDispatcher.cpp
 	src/endpoints/endpointRegistry.cpp
+	src/endpoints/stateSchema.cpp
 	src/exports/businessExports.cpp
 	src/exports/exportContract.cpp
 	src/manifest/manifestExporter.cpp

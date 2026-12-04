@@ -4,21 +4,27 @@
 
 ### Added
 
-- Profile-driven parameter dropdowns with typed static options or dynamic
-  State-provided `label`/`value` lists, explicit empty/offline/error feedback,
-  and no automatic first-option selection.
-- State-triggered parameter refresh with editing-object identity tracking,
-  draft invalidation on object/registry changes, and preservation of active
-  edits on ordinary notifications.
-- Shared State bindings and profile `enabledWhen` conditions for command
-  buttons, parameter forms, and dropdowns, rechecked before submission.
-- Offscreen QML control regressions and ServiceClient tests covering script
-  numeric conversion, invalid reads, and notification invalidation on reload.
+- Typed business State declarations for objects, scalar/object arrays, and
+  nullable scalar/object fields encoded as JSON null.
+- Recursive State schema and value validation, including nested type errors,
+  invalid field names and non-finite numbers.
+- Optional product-work lifecycle hooks that cancel and join command-started
+  workers and camera callbacks even when the core session is idle.
+- Focused tests for structured camera dropdowns, nested immutable snapshots,
+  rejected publications, offline manifests, and ordered product teardown.
 
 ### Changed
 
-- Validate Parameter values against their declared types and preserve integer
-  values across the JavaScript/Qt boundary; report failed reads explicitly.
-- Preserve open dropdowns and keyboard highlights on unchanged list/enable
-  notifications, and reject stale option activations with visible feedback.
-- Document the profile UI contract and keep existing profiles compatible.
+- Export recursive State properties, array items and nullability in manifest
+  schema 1.2; preserve scalar Parameter types and existing scalar field APIs.
+- Preserve valid State payloads and versions when validation or notification
+  admission fails, and validate nested runtime contract compatibility.
+- Preserve structured metadata in Shell and Designer without changing the
+  production QML controls or initializing devices during offline description.
+- Close instance-specific command/device admission before teardown, retain
+  failed bindings through cancellation and notification drain, and prevent
+  stale handlers from entering a recovered application.
+- Document structured exports, lifecycle ownership and cooperative
+  cancellation limits.
+- Condense architecture, backend integration and package expectations; remove
+  superseded business, GUI and multi-camera plans and update their references.

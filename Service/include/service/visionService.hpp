@@ -17,6 +17,7 @@
 #include "exports/productApplication.hpp"
 
 #include <filesystem>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -56,7 +57,8 @@ public:
 	/// Registry manifest JSON; consumed by visionDesigner.
 	[[nodiscard]] std::string exportManifest() const;
 
-	/// Stops the session (if running) and clears all registered endpoints.
+	/// Quiesces product/core work before disconnecting exports and draining.
+	/// Must run on an external control thread; rejected calls are logged.
 	void shutdown() noexcept;
 
 	/// Publishes the session summary and lifecycle state snapshots.
@@ -64,6 +66,13 @@ public:
 
 private:
 	[[nodiscard]] core::Result<void> loadProfileImpl(const std::filesystem::path& path);
+	[[nodiscard]] core::Result<void> shutdownImpl();
+	[[nodiscard]] core::Result<void> requestProductStop(
+		visionRuntime::executor::StopMode mode =
+			visionRuntime::executor::StopMode::Graceful);
+	[[nodiscard]] core::Result<void> checkTeardownThread() const;
+	[[nodiscard]] core::Result<void> recover(
+		const std::shared_ptr<endpoints::OperationAdmission>& admission);
 	[[nodiscard]] core::Result<void> registerCoreEndpoints();
 	[[nodiscard]] core::Result<void> applyEndpointExposure();
 
@@ -76,6 +85,13 @@ private:
 	ProductRuntimeFactory runtimeFactory_;
 	ProductApplicationFactory applicationFactory_;
 	std::unique_ptr<exports::BusinessExports> productExports_;
+	std::unique_ptr<session::IInspectionSession> pendingSession_;
+	std::atomic<std::shared_ptr<IProductWorkLifecycle>> productWork_;
+	std::atomic<std::shared_ptr<endpoints::OperationAdmission>> admission_;
+	/// Only external load/recover/shutdown paths take this lock, never handlers.
+	std::mutex lifecycleMutex_;
+	/// Serializes core start with closing admission and signalling core stop.
+	std::mutex sessionAdmissionMutex_;
 	std::string expectedProductManifest_;
 	bool profileLoaded_ = false;
 	std::filesystem::path profilePath_;

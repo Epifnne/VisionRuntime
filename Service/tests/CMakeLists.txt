@@ -9,6 +9,11 @@ target_link_libraries(runtimeAdoptionTest PRIVATE
 	visionService GTest::gtest_main nlohmann_json::nlohmann_json)
 gtest_discover_tests(runtimeAdoptionTest)
 
+add_executable(productLifecycleTest service/productLifecycleTest.cpp)
+target_link_libraries(productLifecycleTest PRIVATE
+	visionService GTest::gtest_main nlohmann_json::nlohmann_json)
+gtest_discover_tests(productLifecycleTest)
+
 add_executable(endpointRegistryTest
 	endpoints/endpointRegistryTest.cpp
 )

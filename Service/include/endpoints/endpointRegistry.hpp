@@ -15,6 +15,8 @@
 
 #include "core/result.hpp"
 #include "endpoints/endpointTypes.hpp"
+#include "endpoints/operationAdmission.hpp"
+#include "endpoints/stateSchema.hpp"
 #include "vision/frame.hpp"
 
 #include <cstddef>
@@ -74,12 +76,7 @@ struct StateDescriptor {
 	std::string name;
 	std::string description;
 	AccessLevel accessLevel = AccessLevel::Operator;
-	struct Field {
-		std::string name;
-		ParameterType type = ParameterType::Text;
-		std::string description;
-		std::string unit;
-	};
+	using Field = StateField;
 	std::vector<Field> fields;
 };
 
@@ -119,6 +116,12 @@ public:
 		ParameterEndpoint endpoint);
 	[[nodiscard]] visionRuntime::core::Result<void> registerCommand(
 		CommandEndpoint endpoint);
+	/// Control commands remain callable after closeWork(). An untracked control
+	/// must serialize teardown itself and check its captured application epoch.
+	[[nodiscard]] visionRuntime::core::Result<void> registerControlCommand(
+		CommandEndpoint endpoint, bool tracked = true);
+	/// Applies only to subsequently registered endpoints.
+	void setOperationAdmission(std::shared_ptr<OperationAdmission> admission);
 	[[nodiscard]] visionRuntime::core::Result<void> registerState(
 		StateEndpoint endpoint);
 	[[nodiscard]] visionRuntime::core::Result<void> registerStream(
@@ -134,6 +137,8 @@ public:
 		std::string_view name, const ParameterValue& value);
 	[[nodiscard]] visionRuntime::core::Result<void> invokeCommand(
 		std::string_view name);
+	// Declared endpoints return the last admitted snapshot; untyped legacy
+	// endpoints retain their live snapshot provider.
 	[[nodiscard]] visionRuntime::core::Result<StateSnapshot> stateSnapshot(
 		std::string_view name) const;
 
@@ -144,8 +149,8 @@ public:
 	void unsubscribe(std::uint64_t token) noexcept;
 
 	/**
-	 * Reads the endpoint's snapshot provider, bumps the version and delivers
-	 * the snapshot to subscribers on the dispatch thread.
+	 * Reads the endpoint's snapshot provider, validates declared fields, then
+	 * admits notification delivery before committing the payload/version.
 	 */
 	[[nodiscard]] visionRuntime::core::Result<void> publishState(
 		std::string_view name);
@@ -195,6 +200,8 @@ private:
 	std::unordered_map<std::string, CommandEndpoint> commands_;
 	std::unordered_map<std::string, StateSlot> states_;
 	std::unordered_map<std::string, StreamSlot> streams_;
+	std::shared_ptr<OperationAdmission> admission_;
+	std::unordered_map<std::string, std::shared_ptr<OperationAdmission>> stateAdmissions_;
 	std::uint64_t nextToken_ = 1;
 	// Bumped by clear(); frame dispatch tasks from before a clear are dropped.
 	std::uint64_t generation_ = 0;

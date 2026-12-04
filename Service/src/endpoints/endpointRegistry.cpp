@@ -4,7 +4,6 @@
 #include "logs/logger.hpp"
 
 #include <utility>
-#include <unordered_set>
 #include <cmath>
 
 namespace visionService::endpoints {
@@ -36,6 +35,12 @@ template<typename Callback>
 
 EndpointRegistry::EndpointRegistry(EndpointDispatcher& dispatcher) noexcept
 	: dispatcher_(dispatcher) {}
+
+void EndpointRegistry::setOperationAdmission(
+	std::shared_ptr<OperationAdmission> admission) {
+	std::lock_guard lock(mutex_);
+	admission_ = std::move(admission);
+}
 
 core::Result<void> EndpointRegistry::checkNameAvailable(
 	std::string_view name) const {
@@ -74,6 +79,12 @@ core::Result<void> EndpointRegistry::registerParameter(ParameterEndpoint endpoin
 	if (!available) {
 		return available;
 	}
+	if (admission_) {
+		endpoint.read = OperationAdmission::protect(admission_, std::move(endpoint.read));
+		if (endpoint.write) {
+			endpoint.write = OperationAdmission::protect(admission_, std::move(endpoint.write));
+		}
+	}
 	parameters_.emplace(endpoint.descriptor.name, std::move(endpoint));
 	return core::Result<void>::success();
 }
@@ -88,6 +99,28 @@ core::Result<void> EndpointRegistry::registerCommand(CommandEndpoint endpoint) {
 	if (!available) {
 		return available;
 	}
+	if (admission_) {
+		endpoint.invoke = OperationAdmission::protect(admission_, std::move(endpoint.invoke));
+	}
+	commands_.emplace(endpoint.name, std::move(endpoint));
+	return core::Result<void>::success();
+}
+
+core::Result<void> EndpointRegistry::registerControlCommand(
+	CommandEndpoint endpoint, bool tracked) {
+	if (!endpoint.invoke) {
+		return failure<void>(core::StatusCode::InvalidArgument,
+			"command endpoint requires an invoke callback");
+	}
+	std::lock_guard lock(mutex_);
+	auto available = checkNameAvailable(endpoint.name);
+	if (!available) {
+		return available;
+	}
+	if (admission_ && tracked) {
+		endpoint.invoke = OperationAdmission::protect(admission_, std::move(endpoint.invoke),
+			OperationAdmission::Kind::Control);
+	}
 	commands_.emplace(endpoint.name, std::move(endpoint));
 	return core::Result<void>::success();
 }
@@ -97,12 +130,19 @@ core::Result<void> EndpointRegistry::registerState(StateEndpoint endpoint) {
 		return failure<void>(core::StatusCode::InvalidArgument,
 			"state endpoint requires a snapshot provider");
 	}
-	std::unordered_set<std::string> fields;
-	for (const auto& field : endpoint.fields) {
-		if (field.name.empty() || !fields.insert(field.name).second) {
-			return failure<void>(core::StatusCode::InvalidArgument,
-				"state field names must be nonempty and unique: " + endpoint.name);
+	StateSnapshot initial;
+	if (!endpoint.fields.empty()) {
+		auto declared = validateStateFields(endpoint.fields, endpoint.name);
+		if (!declared) return declared;
+		try {
+			initial = endpoint.current();
+		} catch (const std::exception& exception) {
+			return failure<void>(core::StatusCode::Internal,
+				"state snapshot provider failed: " + std::string(exception.what()));
 		}
+		auto valid = validateStatePayload(endpoint.fields, initial.payload, endpoint.name);
+		if (!valid) return valid;
+		initial.version = 0;
 	}
 	std::lock_guard lock(mutex_);
 	auto available = checkNameAvailable(endpoint.name);
@@ -111,6 +151,8 @@ core::Result<void> EndpointRegistry::registerState(StateEndpoint endpoint) {
 	}
 	StateSlot slot;
 	slot.endpoint = std::move(endpoint);
+	slot.latest = std::move(initial);
+	stateAdmissions_[slot.endpoint.name] = admission_;
 	states_.emplace(slot.endpoint.name, std::move(slot));
 	return core::Result<void>::success();
 }
@@ -132,6 +174,7 @@ core::Result<void> EndpointRegistry::remove(std::string_view name) {
 	const std::string key(name);
 	const auto removed = parameters_.erase(key) + commands_.erase(key) +
 		states_.erase(key) + streams_.erase(key);
+	stateAdmissions_.erase(key);
 	if (removed == 0) {
 		return failure<void>(core::StatusCode::NotFound,
 			"endpoint not registered: " + std::string(name));
@@ -146,6 +189,8 @@ void EndpointRegistry::clear() noexcept {
 	commands_.clear();
 	states_.clear();
 	streams_.clear();
+	stateAdmissions_.clear();
+	admission_.reset();
 }
 
 bool EndpointRegistry::contains(std::string_view name) const {
@@ -254,6 +299,7 @@ core::Result<void> EndpointRegistry::invokeCommand(std::string_view name) {
 core::Result<StateSnapshot> EndpointRegistry::stateSnapshot(
 	std::string_view name) const {
 	std::function<StateSnapshot()> current;
+	std::shared_ptr<OperationAdmission> admission;
 	{
 		std::lock_guard lock(mutex_);
 		const auto found = states_.find(std::string(name));
@@ -261,7 +307,19 @@ core::Result<StateSnapshot> EndpointRegistry::stateSnapshot(
 			return failure<StateSnapshot>(core::StatusCode::NotFound,
 				"state endpoint not registered: " + std::string(name));
 		}
+		if (!found->second.endpoint.fields.empty()) {
+			return core::Result<StateSnapshot>::success(found->second.latest);
+		}
 		current = found->second.endpoint.current;
+		admission = stateAdmissions_.at(std::string(name));
+	}
+	std::optional<OperationAdmission::Guard> guard;
+	if (admission) {
+		guard.emplace(*admission, OperationAdmission::Kind::Observation);
+		if (!*guard) {
+			return failure<StateSnapshot>(core::StatusCode::InvalidState,
+				"application state is no longer attached");
+		}
 	}
 	StateSnapshot snapshot;
 	try {
@@ -324,6 +382,7 @@ void EndpointRegistry::unsubscribe(std::uint64_t token) noexcept {
 
 core::Result<void> EndpointRegistry::publishState(std::string_view name) {
 	std::function<StateSnapshot()> current;
+	std::shared_ptr<OperationAdmission> admission;
 	{
 		std::lock_guard lock(mutex_);
 		const auto found = states_.find(std::string(name));
@@ -332,6 +391,15 @@ core::Result<void> EndpointRegistry::publishState(std::string_view name) {
 				"state endpoint not registered: " + std::string(name));
 		}
 		current = found->second.endpoint.current;
+		admission = stateAdmissions_.at(std::string(name));
+	}
+	std::optional<OperationAdmission::Guard> guard;
+	if (admission) {
+		guard.emplace(*admission, OperationAdmission::Kind::Observation);
+		if (!*guard) {
+			return failure<void>(core::StatusCode::InvalidState,
+				"application state is no longer attached");
+		}
 	}
 	StateSnapshot snapshot;
 	try {
@@ -345,23 +413,22 @@ core::Result<void> EndpointRegistry::publishState(std::string_view name) {
 
 core::Result<void> EndpointRegistry::publishState(
 	std::string_view name, StateSnapshot snapshot) {
-	std::vector<StateCallback> subscribers;
-	{
-		std::lock_guard lock(mutex_);
-		const auto found = states_.find(std::string(name));
-		if (found == states_.end()) {
-			return failure<void>(core::StatusCode::NotFound,
-				"state endpoint not registered: " + std::string(name));
-		}
-		auto& slot = found->second;
-		++slot.latest.version;
-		slot.latest.payload = snapshot.payload;
-		snapshot.version = slot.latest.version;
-		subscribers = callbackValues(slot.subscribers);
+	std::lock_guard lock(mutex_);
+	const auto found = states_.find(std::string(name));
+	if (found == states_.end()) {
+		return failure<void>(core::StatusCode::NotFound,
+			"state endpoint not registered: " + std::string(name));
 	}
+	auto& slot = found->second;
+	if (!slot.endpoint.fields.empty()) {
+		auto valid = validateStatePayload(slot.endpoint.fields, snapshot.payload, name);
+		if (!valid) return valid;
+	}
+	snapshot.version = slot.latest.version + 1;
+	auto subscribers = callbackValues(slot.subscribers);
 	if (!subscribers.empty()) {
-		return dispatcher_.post(
-			[subscribers = std::move(subscribers), snapshot = std::move(snapshot)] {
+		auto posted = dispatcher_.post(
+			[subscribers = std::move(subscribers), snapshot] {
 				for (const auto& callback : subscribers) {
 					try {
 						callback(snapshot);
@@ -370,7 +437,10 @@ core::Result<void> EndpointRegistry::publishState(
 					}
 				}
 			});
+		if (!posted) return posted;
 	}
+	// Commit only after validation and notification admission both succeed.
+	slot.latest = std::move(snapshot);
 	return core::Result<void>::success();
 }
 

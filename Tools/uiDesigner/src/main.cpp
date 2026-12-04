@@ -449,10 +449,25 @@ int runSelfTest(visionDesigner::DesignerBackend& backend) {
 			{"fields", QJsonObject{{"width", QJsonObject{
 				{"valueType", "decimal"}, {"unit", "mm"}}},
 				{"accepted", QJsonObject{{"valueType", "flag"}}}}}});
+		const QJsonObject optionSchema{{"valueType", "object"},
+			{"properties", QJsonObject{
+				{"label", QJsonObject{{"valueType", "text"}}},
+				{"value", QJsonObject{{"valueType", "text"}}}}}};
+		const QJsonObject deviceFields{
+			{"options", QJsonObject{{"valueType", "array"}, {"items", optionSchema}}},
+			{"error", QJsonObject{{"valueType", "text"}}}};
+		manifestEntries.append(QJsonObject{{"name", "camera.devices"}, {"kind", "state"},
+			{"fields", deviceFields}});
+		manifestEntries.append(QJsonObject{{"name", "workpiece.result"}, {"kind", "state"},
+			{"fields", QJsonObject{
+				{"devices", QJsonObject{{"valueType", "object"}, {"properties", deviceFields}}},
+				{"selected", QJsonObject{{"valueType", "object"}, {"nullable", true},
+					{"properties", optionSchema.value("properties")}}},
+				{"confidence", QJsonObject{{"valueType", "decimal"}, {"nullable", true}}}}}});
 		const auto manifestPath = workDirectory + QStringLiteral("/business-manifest.json");
 		QFile manifestFile(manifestPath);
 		const auto manifestBytes = QJsonDocument(QJsonObject{
-			{"schemaVersion", QJsonObject{{"major", 1}, {"minor", 1}}},
+			{"schemaVersion", QJsonObject{{"major", 1}, {"minor", 2}}},
 			{"endpoints", manifestEntries}}).toJson();
 		const bool opened = manifestFile.open(QIODevice::WriteOnly);
 		check(opened && manifestFile.write(manifestBytes) == manifestBytes.size(),
@@ -460,6 +475,55 @@ int runSelfTest(visionDesigner::DesignerBackend& backend) {
 		manifestFile.close();
 		check(backend.loadManifest(manifestPath).isEmpty(),
 			QStringLiteral("import declared business fields"));
+		const auto structuredUniverse = backend.endpoints();
+		bool structuredFields = false;
+		for (const auto& entry : structuredUniverse) {
+			const auto endpoint = entry.toMap();
+			if (endpoint.value("name").toString() == "workpiece.result") {
+				const auto fields = endpoint.value("fields").toMap();
+				const auto devices = fields.value("devices").toMap().value("properties").toMap();
+				const auto items = devices.value("options").toMap().value("items").toMap();
+				structuredFields = items.value("properties").toMap().value("value").toMap()
+					.value("valueType").toString() == "text" &&
+					fields.value("selected").toMap().value("nullable").toBool();
+			}
+		}
+		check(structuredFields, QStringLiteral("retain nested array/object schemas and nullable metadata"));
+		const auto invalidPath = workDirectory + QStringLiteral("/invalid-state-manifest.json");
+		for (const auto& invalid : {
+			QJsonObject{{"valueType", "array"}},
+			QJsonObject{{"valueType", "array"}, {"items", QJsonObject{
+				{"valueType", "object"}, {"properties", QJsonObject{
+					{"", QJsonObject{{"valueType", "text"}}}}}}}},
+			QJsonObject{{"valueType", "object"}, {"nullable", true}, {"properties", QJsonObject{}}},
+			QJsonObject{{"valueType", "array"}, {"items", QJsonObject{
+				{"valueType", "text"}, {"nullable", "true"}}}},
+			QJsonObject{{"valueType", "text"}, {"items", optionSchema}}}) {
+			QFile invalidFile(invalidPath);
+			const auto invalidBytes = QJsonDocument(QJsonObject{
+				{"schemaVersion", QJsonObject{{"major", 1}, {"minor", 2}}},
+				{"endpoints", QJsonArray{QJsonObject{{"name", "bad.state"}, {"kind", "state"},
+					{"fields", QJsonObject{{"nested", invalid}}}}}}}).toJson();
+			const bool writable = invalidFile.open(QIODevice::WriteOnly | QIODevice::Truncate);
+			check(writable && invalidFile.write(invalidBytes) == invalidBytes.size(),
+				QStringLiteral("write invalid recursive schema"));
+			invalidFile.close();
+			check(!backend.loadManifest(invalidPath).isEmpty() &&
+				backend.endpoints() == structuredUniverse,
+				QStringLiteral("reject invalid nested schemas without replacing the manifest"));
+		}
+		{
+			QFile invalidFile(invalidPath);
+			const auto invalidBytes = QJsonDocument(QJsonObject{
+				{"endpoints", QJsonArray{QJsonObject{
+					{"name", "bad.parameter"}, {"kind", "parameter"}, {"valueType", "object"}}}}}).toJson();
+			const bool writable = invalidFile.open(QIODevice::WriteOnly | QIODevice::Truncate);
+			check(writable && invalidFile.write(invalidBytes) == invalidBytes.size(),
+				QStringLiteral("write structured parameter rejection fixture"));
+			invalidFile.close();
+			check(!backend.loadManifest(invalidPath).isEmpty(),
+				QStringLiteral("structured State support does not widen Parameter types"));
+		}
 		auto custom = publishRootObject;
 		custom.remove(QStringLiteral("model"));
 		custom.insert(QStringLiteral("runtimeProduct"), QStringLiteral("business-test"));
@@ -498,6 +562,14 @@ int runSelfTest(visionDesigner::DesignerBackend& backend) {
 				.toUtf8()).object();
 		check(!modelFreeProfile.isEmpty() && !modelFreeProfile.contains(QStringLiteral("model")),
 			QStringLiteral("publication does not fabricate a model configuration"));
+		QFile publishedManifest(modelFreeRoot +
+			QStringLiteral("/products/business-model-free/profile.manifest.json"));
+		check(publishedManifest.open(QIODevice::ReadOnly),
+			QStringLiteral("read published structured manifest"));
+		const auto publishedDocument = QJsonDocument::fromJson(publishedManifest.readAll()).object();
+		check(publishedDocument.value("schemaVersion").toObject().value("minor").toInt() == 2,
+			QStringLiteral("published manifest uses the compatible structured-schema minor version"));
+		publishedManifest.close();
 		backend.deriveEndpoints(QString::fromUtf8(QJsonDocument(modelFreeProfile).toJson()));
 		bool discoveredField = false;
 		for (const auto& endpoint : backend.endpoints()) {

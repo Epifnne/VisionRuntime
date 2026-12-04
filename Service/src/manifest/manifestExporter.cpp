@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace visionService::manifest {
 
@@ -15,7 +16,7 @@ std::string exportManifest(const endpoints::EndpointRegistry& registry) {
 
 std::string exportManifest(const EndpointDescriptions& descriptions) {
 	nlohmann::json document;
-	document["schemaVersion"] = {{"major", 1}, {"minor", 1}};
+	document["schemaVersion"] = {{"major", 1}, {"minor", 2}};
 	document["endpoints"] = nlohmann::json::array();
 
 	for (const auto& parameter : descriptions.parameters) {
@@ -64,17 +65,11 @@ std::string exportManifest(const EndpointDescriptions& descriptions) {
 			entry["description"] = state.description;
 		}
 		if (!state.fields.empty()) {
+			auto valid = endpoints::validateStateFields(state.fields, state.name);
+			if (!valid) throw std::invalid_argument(valid.status().toString());
 			entry["fields"] = nlohmann::json::object();
 			for (const auto& field : state.fields) {
-				nlohmann::json descriptor{
-					{"valueType", std::string(endpoints::parameterTypeName(field.type))}};
-				if (!field.description.empty()) {
-					descriptor["description"] = field.description;
-				}
-				if (!field.unit.empty()) {
-					descriptor["unit"] = field.unit;
-				}
-				entry["fields"][field.name] = std::move(descriptor);
+				entry["fields"][field.name] = endpoints::describeStateField(field);
 			}
 		}
 		document["endpoints"].push_back(std::move(entry));

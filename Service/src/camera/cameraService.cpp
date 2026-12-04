@@ -5,6 +5,7 @@
 #include "endpoints/endpointRegistry.hpp"
 
 #include <cmath>
+#include <mutex>
 #include <utility>
 
 namespace visionService::camera {
@@ -54,6 +55,8 @@ core::Result<void> CameraService::registerCameraEndpoints(
 	const auto exposureName = parameterName(sourceId, "exposureMicroseconds");
 	const auto gainName = parameterName(sourceId, "gain");
 	const auto triggerName = parameterName(sourceId, "softwareTrigger");
+	// Serialize SDK operations without a mutable cross-generation device map.
+	const auto operations = std::make_shared<std::mutex>();
 
 	auto registered = registry_.registerParameter({
 		.descriptor = {
@@ -65,30 +68,27 @@ core::Result<void> CameraService::registerCameraEndpoints(
 			.minimum = 1.0,
 			.maximum = std::nullopt,
 		},
-		.read = [this, sourceId] {
-			std::lock_guard lock(mutex_);
-			const auto found = devices_.find(sourceId);
-			if (found == devices_.end() || found->second.device == nullptr) {
+		.read = [device, sourceId] {
+			if (device == nullptr) {
 				return failureValue(core::StatusCode::InvalidState,
 					"camera device is not attached: " + sourceId);
 			}
 			return failureValue(core::StatusCode::Unsupported,
 				"camera exposure readback is not available: " + sourceId);
 		},
-		.write = [this, sourceId](const endpoints::ParameterValue& value) {
+		.write = [device, sourceId, operations](const endpoints::ParameterValue& value) {
 			const auto exposure = std::get_if<double>(&value);
 			if (exposure == nullptr || !std::isfinite(*exposure) ||
 				*exposure <= 0.0) {
 				return failure(core::StatusCode::InvalidArgument,
 					"exposure must be a positive finite value");
 			}
-			std::lock_guard lock(mutex_);
-			const auto found = devices_.find(sourceId);
-			if (found == devices_.end() || found->second.device == nullptr) {
+			if (device == nullptr) {
 				return failure(core::StatusCode::InvalidState,
 					"camera device is not attached: " + sourceId);
 			}
-			return found->second.device->setExposureMicroseconds(*exposure);
+			std::lock_guard lock(*operations);
+			return device->setExposureMicroseconds(*exposure);
 		},
 	});
 	if (!registered) {
@@ -105,29 +105,26 @@ core::Result<void> CameraService::registerCameraEndpoints(
 			.minimum = 0.0,
 			.maximum = std::nullopt,
 		},
-		.read = [this, sourceId] {
-			std::lock_guard lock(mutex_);
-			const auto found = devices_.find(sourceId);
-			if (found == devices_.end() || found->second.device == nullptr) {
+		.read = [device, sourceId] {
+			if (device == nullptr) {
 				return failureValue(core::StatusCode::InvalidState,
 					"camera device is not attached: " + sourceId);
 			}
 			return failureValue(core::StatusCode::Unsupported,
 				"camera gain readback is not available: " + sourceId);
 		},
-		.write = [this, sourceId](const endpoints::ParameterValue& value) {
+		.write = [device, sourceId, operations](const endpoints::ParameterValue& value) {
 			const auto gain = std::get_if<double>(&value);
 			if (gain == nullptr || !std::isfinite(*gain) || *gain < 0.0) {
 				return failure(core::StatusCode::InvalidArgument,
 					"gain must be a non-negative finite value");
 			}
-			std::lock_guard lock(mutex_);
-			const auto found = devices_.find(sourceId);
-			if (found == devices_.end() || found->second.device == nullptr) {
+			if (device == nullptr) {
 				return failure(core::StatusCode::InvalidState,
 					"camera device is not attached: " + sourceId);
 			}
-			return found->second.device->setGain(*gain);
+			std::lock_guard lock(*operations);
+			return device->setGain(*gain);
 		},
 	});
 	if (!registered) {
@@ -138,26 +135,23 @@ core::Result<void> CameraService::registerCameraEndpoints(
 		.name = triggerName,
 		.description = "issue one software trigger",
 		.accessLevel = endpoints::AccessLevel::Operator,
-		.invoke = [this, sourceId] {
-			std::lock_guard lock(mutex_);
-			const auto found = devices_.find(sourceId);
-			if (found == devices_.end() || found->second.device == nullptr) {
+		.invoke = [device, sourceId, allowsDirectTrigger, operations] {
+			if (device == nullptr) {
 				return failure(core::StatusCode::InvalidState,
 					"camera device is not attached: " + sourceId);
 			}
-			if (!found->second.allowsDirectTrigger) {
+			if (!allowsDirectTrigger) {
 				return failure(core::StatusCode::Unsupported,
 					"event acquisition requires a correlated business capture request");
 			}
-			return found->second.device->softwareTrigger();
+			std::lock_guard lock(*operations);
+			return device->softwareTrigger();
 		},
 	});
 	if (!registered) {
 		return registered;
 	}
 
-	std::lock_guard lock(mutex_);
-	devices_[sourceId] = DeviceEntry{device, allowsDirectTrigger};
 	return core::Result<void>::success();
 }
 

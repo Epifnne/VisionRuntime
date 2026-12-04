@@ -19,7 +19,10 @@ vendor-neutral pipelines, and deployable inference plugins.
   The core Runtime and Service do not depend on Qt.
   Shell supports typed static/dynamic parameter selections, context-aware
   parameter refresh, and State-driven enable conditions; see the
-  [profile UI contract](Docs/guiShellPlan.md#profile-parameter-controls).
+  [Service and Shell boundaries](Docs/architecture.md#system-layers).
+- Typed business State exports support declared objects, arrays, and nullable
+  fields, with recursive contract validation and immutable snapshots; see
+  [State export API](Service/include/exports/businessExports.hpp).
 
 ## Integrate
 
@@ -102,13 +105,17 @@ The kit is published under `Publish/release`; keep user projects outside this
 replaceable directory. Configure model/image resources in Designer before final
 publication. Camera drivers and GPU runtimes remain target-machine prerequisites.
 See the [sample guide](Samples/README.md) and
-[business application architecture](Docs/businessAppArchitecture.md).
+[architecture](Docs/architecture.md).
 
 ## Runtime and Release Boundaries
 
 - Sessions are single-use. Stop with `requestStop()` and join with `wait()` from
   an external control thread; callbacks must not wait on their own executor.
   Recovery recreates resources and requires an explicit restart.
+- Products whose commands start separate workers must provide
+  `ProductApplication::workLifecycle` so shutdown/reload can cancel and join
+  them before removing exports, even when the core session is idle. See
+  [product work lifecycle API](Service/include/exports/productWorkLifecycle.hpp).
 - Deadlines and cancellation are cooperative. A blocked vendor call or callback
   cannot be preempted; shutdown has no guaranteed timeout.
 - Failed or non-finite anomaly results never become OK. Acquisition gaps and

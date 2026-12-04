@@ -57,6 +57,10 @@ core::Result<std::string> ExportContract::describe(
 		descriptions_.states.begin(), descriptions_.states.end());
 	descriptions.streams.insert(descriptions.streams.end(),
 		descriptions_.streams.begin(), descriptions_.streams.end());
+	for (const auto& state : descriptions_.states) {
+		auto valid = endpoints::validateStateFields(state.fields, state.name);
+		if (!valid) return core::Result<std::string>::failure(valid.status());
+	}
 	try {
 		auto document = nlohmann::json::parse(manifest::exportManifest(descriptions));
 		std::unordered_set<std::string> names;
@@ -74,19 +78,6 @@ core::Result<std::string> ExportContract::describe(
 					*parameter.minimum > *parameter.maximum)) {
 				return detail::failure<std::string>(core::StatusCode::InvalidArgument,
 					"invalid export parameter range: " + parameter.name);
-			}
-		}
-		for (const auto& state : descriptions_.states) {
-			std::unordered_set<std::string> fields;
-			if (state.fields.empty()) {
-				return detail::failure<std::string>(core::StatusCode::InvalidArgument,
-					"declared business state requires fields: " + state.name);
-			}
-			for (const auto& field : state.fields) {
-				if (field.name.empty() || !fields.insert(field.name).second) {
-					return detail::failure<std::string>(core::StatusCode::InvalidArgument,
-						"state fields must be nonempty and unique: " + state.name);
-				}
 			}
 		}
 		for (const auto& exposure : profile.endpoints) {
@@ -114,6 +105,23 @@ core::Result<void> validateExportContract(
 	try {
 		const auto expected = nlohmann::json::parse(expectedManifest);
 		const auto actual = nlohmann::json::parse(actualManifest);
+		for (const auto* document : {&expected, &actual}) {
+			if (!document->at("endpoints").is_array()) {
+				return detail::failure<void>(core::StatusCode::InvalidArgument,
+					"export contract endpoints must be an array");
+			}
+			for (const auto& endpoint : document->at("endpoints")) {
+				if (endpoint.contains("fields")) {
+					if (endpoint.value("kind", std::string{}) != "state") {
+						return detail::failure<void>(core::StatusCode::InvalidArgument,
+							"only state endpoints can declare fields");
+					}
+					auto fields = endpoints::parseStateFields(endpoint.at("fields"),
+						endpoint.at("name").get<std::string>());
+					if (!fields) return core::Result<void>::failure(fields.status());
+				}
+			}
+		}
 		if (expected.contains("runtimeProduct") &&
 			expected.at("runtimeProduct") != actual.value("runtimeProduct", std::string{})) {
 			return detail::failure<void>(core::StatusCode::InvalidState,
