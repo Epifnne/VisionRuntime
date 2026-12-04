@@ -8,12 +8,14 @@
 #include <nlohmann/json.hpp>
 #include <QCoreApplication>
 #include <QImage>
+#include <QJSEngine>
 #include <QTemporaryDir>
 
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -27,6 +29,111 @@ public:
 			{7.0F, 2.0F, vision::AnomalyDecision::Ng});
 	}
 };
+
+TEST(ServiceClientRuntimeTest, ParameterTypesReadFailuresAndReloadNotificationsAreExplicit) {
+	QTemporaryDir fixture;
+	ASSERT_TRUE(fixture.isValid());
+	const auto root = std::filesystem::path(fixture.path().toStdString());
+	std::ofstream(root / "image.ppm", std::ios::binary) << "P6\n1 1\n255\nabc";
+	const auto path = root / "profile.json";
+	std::ofstream(path) << nlohmann::json{
+		{"schemaVersion", {{"major", 1}, {"minor", 0}}}, {"id", "parameter-controls"},
+		{"sources", {{{"id", "files"}, {"type", "directory"}, {"directory", "."},
+			{"extensions", {".ppm"}}}}},
+		{"model", {{"packagePath", "not-loaded"}, {"backendId", "custom"},
+			{"device", "CPU"}, {"pluginDirectory", "not-loaded"}}}}.dump();
+	visionService::endpoints::ParameterValue rotation = std::int64_t{90};
+	bool failRead = false;
+	std::size_t writes = 0;
+	visionService::endpoints::EndpointRegistry* registry = nullptr;
+	std::string payload = R"({"serial":"old"})";
+	visionShell::ServiceClient client([&](const auto& profile, auto& endpoints) ->
+		core::Result<std::unique_ptr<visionService::session::IInspectionSession>> {
+		using namespace visionService::endpoints;
+		using Session = std::unique_ptr<visionService::session::IInspectionSession>;
+		registry = &endpoints;
+		auto registered = endpoints.registerParameter({
+			.descriptor = {.name = "rotation", .type = ParameterType::Integer, .writable = true},
+			.read = [&] {
+				return failRead ? core::Result<ParameterValue>::failure(
+					core::Status::error(core::StatusCode::Internal, "camera offline")) :
+					core::Result<ParameterValue>::success(rotation);
+			},
+			.write = [&](const ParameterValue& value) {
+				++writes;
+				rotation = value;
+				return core::Result<void>::success();
+			}});
+		if (!registered) return core::Result<Session>::failure(registered.status());
+		registered = endpoints.registerState({
+			.name = "selection", .current = [&] { return StateSnapshot{0, payload}; }});
+		if (!registered) return core::Result<Session>::failure(registered.status());
+		auto source = camera::FileSource::create({
+			.directory = profile.sources.front().directory.directory, .extensions = {".ppm"}});
+		if (!source) return core::Result<Session>::failure(source.status());
+		auto runtime = runtime::RuntimeFactory::createRuntime<vision::AnomalyResult>(
+			std::move(source).value(), std::make_unique<BusinessPipeline>(),
+			config::DeploymentConfig{.executor = {
+				.performancePolicy = config::PerformancePolicy::Serial}});
+		if (!runtime) return core::Result<Session>::failure(runtime.status());
+		return core::Result<Session>::success(visionService::session::adoptRuntime(std::move(runtime).value()));
+	});
+	const auto profile = QString::fromStdString(path.string());
+	ASSERT_TRUE(client.loadProfile(profile));
+	ASSERT_TRUE(client.writeParameter("rotation", QVariant(180.0)));
+	EXPECT_TRUE(std::holds_alternative<std::int64_t>(rotation));
+	EXPECT_EQ(std::get<std::int64_t>(rotation), 180);
+	QJSEngine script;
+	QJSEngine::setObjectOwnership(&client, QJSEngine::CppOwnership);
+	script.globalObject().setProperty("serviceClient", script.newQObject(&client));
+	const auto scriptedWrite = script.evaluate("serviceClient.writeParameter('rotation', 270)");
+	ASSERT_FALSE(scriptedWrite.isError());
+	ASSERT_TRUE(scriptedWrite.toBool());
+	ASSERT_TRUE(std::holds_alternative<std::int64_t>(rotation));
+	EXPECT_EQ(std::get<std::int64_t>(rotation), 270);
+	for (const auto& value : {QVariant("90"), QVariant(true), QVariant(90.5),
+		QVariant(std::numeric_limits<double>::quiet_NaN()), QVariant(9007199254740992.0)}) {
+		EXPECT_FALSE(client.writeParameter("rotation", value));
+		EXPECT_FALSE(client.lastError().isEmpty());
+	}
+	EXPECT_EQ(writes, 2U);
+	failRead = true;
+	EXPECT_FALSE(client.readParameter("rotation").isValid());
+	EXPECT_TRUE(client.lastError().contains("camera offline"));
+	failRead = false;
+	rotation = 90.0;
+	EXPECT_FALSE(client.readParameter("rotation").isValid());
+	EXPECT_TRUE(client.lastError().contains("Invalid parameter"));
+	rotation = std::int64_t{90};
+	EXPECT_FALSE(client.readParameter("missing").isValid());
+	EXPECT_TRUE(client.lastError().contains("missing"));
+	EXPECT_TRUE(client.stateSnapshot("missing").isEmpty());
+	EXPECT_TRUE(client.lastError().contains("missing"));
+
+	std::atomic_bool dispatched = false;
+	auto observed = registry->subscribeState("selection", [&](const auto&) { dispatched = true; });
+	ASSERT_TRUE(observed);
+	ASSERT_TRUE(registry->publishState("selection"));
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (!dispatched && std::chrono::steady_clock::now() < deadline)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	ASSERT_TRUE(dispatched);
+	std::vector<QString> notifications;
+	QObject::connect(&client, &visionShell::ServiceClient::stateChanged, &client,
+		[&](const auto& name, const auto& state) {
+			if (name == "selection") notifications.push_back(state);
+		});
+	payload = R"({"serial":"new"})";
+	ASSERT_TRUE(client.loadProfile(profile));
+	QCoreApplication::processEvents();
+	EXPECT_TRUE(notifications.empty());
+	EXPECT_TRUE(client.stateSnapshot("selection").contains("new"));
+	int changes = 0;
+	QObject::connect(&client, &visionShell::ServiceClient::registryChanged, &client, [&] { ++changes; });
+	EXPECT_FALSE(client.loadProfile(QString::fromStdString((root / "missing.json").string())));
+	EXPECT_EQ(changes, 1);
+	EXPECT_TRUE(client.parameters().isEmpty());
+}
 
 TEST(ServiceClientRuntimeTest, RecoveryRetainsBusinessCallbacksAndReconnectsGuiObservers) {
 	QTemporaryDir fixture;

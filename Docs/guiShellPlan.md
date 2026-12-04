@@ -80,6 +80,98 @@ Service 层按 profile 完成组装并注册端点；manifest 导出接口把注
 `ProductProfile.profileDirectory` 解析相对资产路径，不能依赖进程工作目录。
 Shell 的配置加载接受本地文件 URL，并用 UTF-8 文件系统路径保持非 ASCII 路径。
 
+### Profile parameter controls
+
+`parameterForm` keeps its text/flag editor unless `options` or
+`optionsEndpoint` is configured. `parameterSelect` explicitly selects the same
+form's dropdown editor and writes immediately on user activation (no Apply).
+Existing profiles need no changes.
+
+```json
+{
+  "type": "parameterSelect",
+  "endpoint": "camera.selectedSerial",
+  "optionsEndpoint": "camera.devices",
+  "enabledWhen": {
+    "endpoint": "capture.state",
+    "field": "canConfigure"
+  }
+}
+```
+
+The dynamic State snapshot must be a JSON object with an `options` array:
+
+```json
+{
+  "options": [
+    {"label": "Model (serial-A)", "value": "serial-A"},
+    {"label": "Model (serial-B)", "value": "serial-B"}
+  ]
+}
+```
+
+Alternatively, put `options` directly on the UI node for a static list:
+
+```json
+{
+  "type": "parameterSelect",
+  "endpoint": "camera.rotationDegrees",
+  "options": [
+    {"label": "0 degrees", "value": 0},
+    {"label": "90 degrees", "value": 90},
+    {"label": "180 degrees", "value": 180},
+    {"label": "270 degrees", "value": 270}
+  ],
+  "refresh": {"endpoint": "camera.selection", "field": "serial"}
+}
+```
+
+Labels are strings; values must match the Parameter descriptor (`text`,
+`integer`, `decimal`, or `flag`) and must be unique. Integer options are JSON
+numbers, not strings; QML integer input must be exactly representable
+(`Number.isSafeInteger`). The binding converts numeric input according to the
+declared endpoint type without converting text or flags to numbers.
+`optionsEndpoint`, when present, takes precedence over a static `options` list.
+Changes to that State refresh the list. Empty lists, malformed snapshots,
+missing fields, type mismatches, duplicate values, failed reads/writes, and an
+unavailable current value are visibly reported. No initial selection, list
+refresh, or offline device recovery writes a value or selects the first option.
+A successful write is followed by a parameter read; a failed read is not
+presented as a successful update.
+Unchanged list/enable notifications leave an open dropdown and its keyboard
+highlight intact. An activation referring to a removed list index is rejected
+with a visible error, without writing a Parameter.
+
+Text forms and dropdowns can configure `refresh` as
+`{"endpoint":"camera.selection","field":"serial"}`. The field is a scalar,
+stable editing-object identity (string, finite number, or boolean). Business
+code updates it **after switching the selected object and its readable
+parameters**, and publishes the State. A changed identity clears uncommitted
+input and rereads the Parameter, even while focused. Ordinary notifications
+with the same identity reread only when the editor has neither focus nor a
+dirty draft. Publish after external parameter changes to refresh clean forms.
+An invalid refresh snapshot clears/disables the editor until a valid snapshot
+arrives. Profile/registry reload and endpoint changes discard drafts and
+rebind from fresh snapshots.
+
+`enabledWhen` is supported on `commandButton`, `parameterForm`, and
+`parameterSelect`. It has `endpoint`, `field`, and an optional `equals` value
+(default `true`), compared with strict type equality. For example,
+`{"endpoint":"capture.state","field":"phase","equals":"idle"}` enables a
+control only in the idle phase. Missing/invalid State data disables the
+control and reports a binding error (form error label or button text/tooltip).
+The bindings reread current snapshots on notifications rather than applying
+possibly older queued payloads; profile reload also invalidates old C++
+notifications. Immediately before a write/invoke, the control rechecks its
+context, list, and enable condition. These UI guards do not replace atomic
+business-side conflict checks, device validation, or access control.
+
+With Shell and testing enabled, build `parameterControlsTest` and
+`serviceClientRuntimeTest`, then run
+`ctest --test-dir <build-directory> -R "parameterControlsTest|ServiceClientRuntimeTest" --output-on-failure`.
+The QML tests use an offscreen host and simulated endpoints; they do not
+certify real-camera behavior or acquisition deadlines.
+
 ## 5. 实施阶段与验收标准
 
 每个阶段独立交付、独立验收，验收通过后再进入下一阶段。

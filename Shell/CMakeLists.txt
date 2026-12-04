@@ -22,6 +22,7 @@ qt_add_qml_module(visionShell
 		controls/StateCard.qml
 		controls/CommandButton.qml
 		controls/ParameterForm.qml
+		controls/StateBinding.qml
 		controls/StatNumber.qml
 		controls/ResultTable.qml
 )
@@ -39,6 +40,18 @@ target_compile_definitions(visionShell PRIVATE
 	VISION_RUNTIME_VERSION="${PROJECT_VERSION}"
 )
 if(BUILD_TESTING)
+	find_package(Qt6 REQUIRED COMPONENTS QuickTest)
+	qt_add_executable(parameterControlsTest tests/parameterControlsTest.cpp)
+	target_link_libraries(parameterControlsTest PRIVATE Qt6::QuickTest Qt6::Quick)
+	if(MSVC)
+		target_compile_options(parameterControlsTest PRIVATE /EHsc)
+	endif()
+	target_compile_definitions(parameterControlsTest PRIVATE
+		QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/qml")
+	add_test(NAME parameterControlsTest COMMAND parameterControlsTest -platform offscreen)
+	set_tests_properties(parameterControlsTest PROPERTIES
+		ENVIRONMENT "QT_QUICK_CONTROLS_STYLE=Basic")
+
 	add_executable(serviceClientRuntimeTest
 		tests/serviceClientRuntimeTest.cpp src/serviceClient.cpp include/serviceClient.hpp)
 	target_include_directories(serviceClientRuntimeTest PRIVATE include)

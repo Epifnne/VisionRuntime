@@ -14,6 +14,8 @@
 #include <QMetaObject>
 #include <variant>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace visionShell {
 
@@ -174,13 +176,20 @@ QString ServiceClient::lastError() const {
 	return impl_->lastError;
 }
 
+void ServiceClient::setLastError(QString error) {
+	impl_->lastError = std::move(error);
+	if (!impl_->lastError.isEmpty())
+		qWarning().noquote() << impl_->lastError;
+	emit lastErrorChanged();
+}
+
 QString ServiceClient::uiJson() const {
 	return QString::fromStdString(impl_->service.profile().uiJson);
 }
 
 bool ServiceClient::loadProfile(const QString& path) {
-	impl_->service.shutdown();
 	impl_->invalidateFrames();
+	impl_->service.shutdown();
 	for (const auto id : impl_->subscriptions) {
 		impl_->service.endpoints().unsubscribe(id);
 	}
@@ -192,12 +201,11 @@ bool ServiceClient::loadProfile(const QString& path) {
 	auto result = impl_->service.loadProfile(std::filesystem::path(std::u8string(
 		reinterpret_cast<const char8_t*>(utf8.constData()), static_cast<std::size_t>(utf8.size()))));
 	if (!result) {
-		impl_->lastError = QString::fromStdString(result.status().toString());
-		emit lastErrorChanged();
+		setLastError(QString::fromStdString(result.status().toString()));
+		emit registryChanged();
 		return false;
 	}
-	impl_->lastError.clear();
-	emit lastErrorChanged();
+	setLastError({});
 
 	return subscribeEndpoints();
 }
@@ -212,9 +220,8 @@ bool ServiceClient::subscribeEndpoints() {
 			registry.unsubscribe(token);
 		}
 		impl_->subscriptions.clear();
-		impl_->lastError = QString::fromStdString(status.toString());
-		qWarning().noquote() << impl_->lastError;
-		emit lastErrorChanged();
+		setLastError(QString::fromStdString(status.toString()));
+		emit registryChanged();
 		return false;
 	};
 	for (const auto& descriptor : registry.states()) {
@@ -275,6 +282,17 @@ bool ServiceClient::subscribeEndpoints() {
 QVariant ServiceClient::readParameter(const QString& name) {
 	auto result = impl_->service.endpoints().readParameter(name.toStdString());
 	if (!result) {
+		setLastError(QString::fromStdString(result.status().toString()));
+		return {};
+	}
+	const auto descriptors = impl_->service.endpoints().parameters();
+	const auto descriptor = std::find_if(descriptors.begin(), descriptors.end(),
+		[&name](const auto& entry) { return entry.name == name.toStdString(); });
+	if (descriptor == descriptors.end() ||
+		visionService::endpoints::parameterTypeOf(result.value()) != descriptor->type ||
+		(std::holds_alternative<double>(result.value()) &&
+			!std::isfinite(std::get<double>(result.value())))) {
+		setLastError(QStringLiteral("Invalid parameter type/value: %1").arg(name));
 		return {};
 	}
 	return std::visit([](const auto& value) -> QVariant {
@@ -288,35 +306,66 @@ QVariant ServiceClient::readParameter(const QString& name) {
 
 bool ServiceClient::writeParameter(const QString& name, const QVariant& value) {
 	using namespace visionService::endpoints;
+	const auto descriptors = impl_->service.endpoints().parameters();
+	const auto descriptor = std::find_if(descriptors.begin(), descriptors.end(),
+		[&name](const auto& entry) { return entry.name == name.toStdString(); });
+	if (descriptor == descriptors.end()) {
+		setLastError(QStringLiteral("Unknown parameter: %1").arg(name));
+		return false;
+	}
+	auto invalid = [this, &name] {
+		setLastError(QStringLiteral("Invalid parameter type/value: %1").arg(name));
+		return false;
+	};
+	const auto type = value.typeId();
+	const bool numeric = type == QMetaType::Double || type == QMetaType::Float ||
+		type == QMetaType::Int || type == QMetaType::UInt ||
+		type == QMetaType::LongLong || type == QMetaType::ULongLong;
 	ParameterValue parameterValue;
-	switch (value.typeId()) {
-	case QMetaType::Bool: parameterValue = value.toBool(); break;
-	case QMetaType::Double: parameterValue = value.toDouble(); break;
-	case QMetaType::Int:
-	case QMetaType::LongLong: parameterValue = static_cast<std::int64_t>(value.toLongLong()); break;
-	default: parameterValue = value.toString().toStdString(); break;
+	switch (descriptor->type) {
+	case ParameterType::Flag:
+		if (type != QMetaType::Bool) return invalid();
+		parameterValue = value.toBool();
+		break;
+	case ParameterType::Text:
+		if (type != QMetaType::QString) return invalid();
+		parameterValue = value.toString().toStdString();
+		break;
+	case ParameterType::Decimal:
+		if (!numeric || !std::isfinite(value.toDouble())) return invalid();
+		parameterValue = value.toDouble();
+		break;
+	case ParameterType::Integer:
+		if (!numeric) return invalid();
+		if (type == QMetaType::Double || type == QMetaType::Float) {
+			const auto number = value.toDouble();
+			// QML numbers are doubles; only exact, safe integers may cross this boundary.
+			if (!std::isfinite(number) || std::trunc(number) != number ||
+				std::abs(number) > 9007199254740991.0) return invalid();
+		}
+		if (type == QMetaType::ULongLong &&
+			value.toULongLong() > static_cast<qulonglong>(
+				std::numeric_limits<std::int64_t>::max())) return invalid();
+		parameterValue = static_cast<std::int64_t>(value.toLongLong());
+		break;
 	}
 	auto result = impl_->service.endpoints().writeParameter(
 		name.toStdString(), parameterValue);
 	if (!result) {
-		impl_->lastError = QString::fromStdString(result.status().toString());
-		emit lastErrorChanged();
+		setLastError(QString::fromStdString(result.status().toString()));
 		return false;
 	}
-	impl_->lastError.clear();
-	emit lastErrorChanged();
+	setLastError({});
 	return true;
 }
 
 bool ServiceClient::invokeCommand(const QString& name) {
 	auto result = impl_->service.endpoints().invokeCommand(name.toStdString());
 	if (!result) {
-		impl_->lastError = QString::fromStdString(result.status().toString());
-		emit lastErrorChanged();
+		setLastError(QString::fromStdString(result.status().toString()));
 		return false;
 	}
-	impl_->lastError.clear();
-	emit lastErrorChanged();
+	setLastError({});
 	if (name == QStringLiteral("session.recover")) {
 		return subscribeEndpoints();
 	}
@@ -326,6 +375,7 @@ bool ServiceClient::invokeCommand(const QString& name) {
 QString ServiceClient::stateSnapshot(const QString& name) {
 	auto result = impl_->service.endpoints().stateSnapshot(name.toStdString());
 	if (!result) {
+		setLastError(QString::fromStdString(result.status().toString()));
 		return {};
 	}
 	return QString::fromStdString(result.value().payload);

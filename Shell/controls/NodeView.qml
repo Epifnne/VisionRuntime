@@ -27,6 +27,7 @@ Loader {
 		case "stateCard": return stateCardComponent;
 		case "commandButton": return commandButtonComponent;
 		case "parameterForm": return parameterFormComponent;
+		case "parameterSelect": return parameterFormComponent;
 		case "parameterSwitch": return parameterSwitchComponent;
 		case "statNumber": return statNumberComponent;
 		case "resultTable": return resultTableComponent;
@@ -90,6 +91,7 @@ Loader {
 		CommandButton {
 			endpoint: root.node.endpoint || ""
 			label: root.node.label || ""
+			enabledWhen: root.node.enabledWhen || null
 		}
 	}
 
@@ -98,6 +100,11 @@ Loader {
 		ParameterForm {
 			endpoint: root.node.endpoint || ""
 			title: root.node.title || root.node.endpoint || ""
+			options: root.node.type === "parameterSelect" && root.node.options === undefined &&
+				!root.node.optionsEndpoint ? [] : root.node.options
+			optionsEndpoint: root.node.optionsEndpoint || ""
+			refresh: root.node.refresh || null
+			enabledWhen: root.node.enabledWhen || null
 		}
 	}
 

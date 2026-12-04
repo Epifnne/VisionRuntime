@@ -8,9 +8,22 @@ Button {
 
 	property string endpoint: ""
 	property string label: ""
+	property var enabledWhen: null
 
-	text: root.label || root.endpoint
+	text: (root.label || root.endpoint) + (enableState.error ? "\n" + enableState.error : "")
 	implicitWidth: 120
+	enabled: enableState.allowed
+	ToolTip.visible: hovered && enableState.error !== ""
+	ToolTip.text: enableState.error
 
-	onClicked: serviceClient.invokeCommand(root.endpoint)
+	StateBinding {
+		id: enableState
+		binding: root.enabledWhen
+	}
+
+	onClicked: {
+		enableState.refresh();
+		if (enableState.allowed)
+			serviceClient.invokeCommand(root.endpoint);
+	}
 }

@@ -55,6 +55,7 @@ signals:
 
 private:
 	bool subscribeEndpoints();
+	void setLastError(QString error);
 	class Impl;
 	std::unique_ptr<Impl> impl_;
 };

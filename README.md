@@ -17,6 +17,9 @@ vendor-neutral pipelines, and deployable inference plugins.
   automatic backend fallback. ONNX Runtime is not yet implemented.
 - Optional Service, Qt Quick Shell, and Designer for profile-driven products.
   The core Runtime and Service do not depend on Qt.
+  Shell supports typed static/dynamic parameter selections, context-aware
+  parameter refresh, and State-driven enable conditions; see the
+  [profile UI contract](Docs/guiShellPlan.md#profile-parameter-controls).
 
 ## Integrate
 
