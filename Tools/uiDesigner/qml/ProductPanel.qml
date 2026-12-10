@@ -507,9 +507,6 @@ delegate: ColumnLayout {
 									}, text)
 								}
 
-								// 定时采集: continuous (free-run, optional frameRate),
-								// timedTrigger (a frame every triggerIntervalMilliseconds),
-								// softwareTrigger (frame on the softwareTrigger endpoint).
 								Label {
 									text: "采集模式"
 									visible: sourceBox.source
@@ -519,7 +516,7 @@ delegate: ColumnLayout {
 									Layout.fillWidth: true
 									visible: sourceBox.source
 										&& sourceBox.source.type === "camera"
-									model: ["continuous", "timedTrigger",
+									model: ["continuous", "timedTrigger", "hardwareTrigger",
 										"softwareTrigger"]
 									currentIndex: {
 										var mode = sourceBox.source
@@ -530,6 +527,9 @@ delegate: ColumnLayout {
 									}
 									onActivated: function(i) {
 										sourceBox.source.mode = model[i];
+										if (model[i] === "hardwareTrigger") {
+											delete sourceBox.source.frameRate;
+										}
 										panel.commitStructural();
 									}
 								}
@@ -552,6 +552,46 @@ delegate: ColumnLayout {
 										sourceBox.source.triggerIntervalMilliseconds =
 											panel.numberOrKeep(t, 100);
 									}, text)
+								}
+
+								Label {
+									text: "硬件触发线路"
+									visible: sourceBox.source
+										&& sourceBox.source.type === "camera"
+										&& sourceBox.source.mode === "hardwareTrigger"
+								}
+								ComboBox {
+									Layout.fillWidth: true
+									visible: sourceBox.source
+										&& sourceBox.source.type === "camera"
+										&& sourceBox.source.mode === "hardwareTrigger"
+									model: ["Line0", "Line1", "Line2", "Line3"]
+									currentIndex: sourceBox.source
+										? model.indexOf(sourceBox.source.triggerLine || "Line0") : 0
+									onActivated: function(i) {
+										sourceBox.source.triggerLine = model[i];
+										panel.commitStructural();
+									}
+								}
+
+								Label {
+									text: "硬件触发边沿"
+									visible: sourceBox.source
+										&& sourceBox.source.type === "camera"
+										&& sourceBox.source.mode === "hardwareTrigger"
+								}
+								ComboBox {
+									Layout.fillWidth: true
+									visible: sourceBox.source
+										&& sourceBox.source.type === "camera"
+										&& sourceBox.source.mode === "hardwareTrigger"
+									model: ["RisingEdge", "FallingEdge"]
+									currentIndex: sourceBox.source
+										? model.indexOf(sourceBox.source.triggerActivation || "RisingEdge") : 0
+									onActivated: function(i) {
+										sourceBox.source.triggerActivation = model[i];
+										panel.commitStructural();
+									}
 								}
 
 								Label {

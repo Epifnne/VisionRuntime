@@ -12,7 +12,8 @@ using visionRuntime::config::HikMvsCamera;
 using visionRuntime::config::NoCamera;
 using visionRuntime::config::SelectedCamera;
 
-static_assert(!BuildProfile::cameraCapabilities.supportsHardwareTrigger);
+static_assert(BuildProfile::cameraCapabilities.supportsHardwareTrigger ==
+	(BuildProfile::cameraSdk == CameraSdk::HikMvs));
 static_assert(
 BuildProfile::cameraCapabilities.supportsSdkBufferLease ==
 (BuildProfile::cameraSdk == CameraSdk::HikMvs));

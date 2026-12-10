@@ -21,9 +21,15 @@ struct TimedCameraSourceConfig {
 	TimedTriggerSourceOptions source;
 };
 
+struct HardwareCameraSourceConfig {
+	CameraDeviceOptions device;
+	HardwareTriggerSourceOptions source;
+};
+
 using FrameSourceConfig = std::variant<
 	FileFrameSourceConfig,
 	ContinuousCameraSourceConfig,
-	TimedCameraSourceConfig>;
+	TimedCameraSourceConfig,
+	HardwareCameraSourceConfig>;
 
 } // namespace visionRuntime::camera

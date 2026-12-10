@@ -1,5 +1,5 @@
-#include "camera/hikrobotMvsCameraDevice.hpp"
-#include "camera/hikrobotMvsImageRotation.hpp"
+#include "camera/device/hikrobotMvsCameraDevice.hpp"
+#include "camera/device/hikrobotMvsImageRotation.hpp"
 
 #include <gtest/gtest.h>
 

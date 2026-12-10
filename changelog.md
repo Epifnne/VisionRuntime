@@ -2,29 +2,38 @@
 
 ## Current changes
 
-### Added
-
-- Typed business State declarations for objects, scalar/object arrays, and
-  nullable scalar/object fields encoded as JSON null.
-- Recursive State schema and value validation, including nested type errors,
-  invalid field names and non-finite numbers.
-- Optional product-work lifecycle hooks that cancel and join command-started
-  workers and camera callbacks even when the core session is idle.
-- Focused tests for structured camera dropdowns, nested immutable snapshots,
-  rejected publications, offline manifests, and ordered product teardown.
-
 ### Changed
 
-- Export recursive State properties, array items and nullability in manifest
-  schema 1.2; preserve scalar Parameter types and existing scalar field APIs.
-- Preserve valid State payloads and versions when validation or notification
-  admission fails, and validate nested runtime contract compatibility.
-- Preserve structured metadata in Shell and Designer without changing the
-  production QML controls or initializing devices during offline description.
-- Close instance-specific command/device admission before teardown, retain
-  failed bindings through cancellation and notification drain, and prevent
-  stale handlers from entering a recovered application.
-- Document structured exports, lifecycle ownership and cooperative
-  cancellation limits.
-- Condense architecture, backend integration and package expectations; remove
-  superseded business, GUI and multi-camera plans and update their references.
+- Prefer probed native camera timing in `TimedTriggerSource`, falling back to
+  software timing only when preparation reports Unsupported.
+- Add reusable begin/end capture windows and an opt-in initially paused state;
+  MVS keeps exposures stopped between windows while retaining stream buffers.
+- Schedule software-fallback trigger intervals on a fixed steady-clock time grid,
+  independently of frame arrival and callback completion.
+- Track software responses in FIFO order and native frame-arrival deadlines;
+  stop on trigger failure, device error or response timeout.
+- Preserve unpaced response-driven triggering for zero intervals; skip elapsed
+  slots after SDK/scheduler delays rather than sending catch-up bursts.
+- Report scheduling-thread creation and execution failures explicitly.
+- Document native-first timing, C++ capture-window controls, software-response
+  draining, Service profile boundaries and software/hardware timing limitations.
+- Add PLC hardware-input acquisition with configurable `Line0`-`Line3` and
+  rising/falling edges, using passive frame delivery without software triggers.
+- Separate `HardwareTriggerSource` and its options from free-running
+  `ContinuousCameraSource`; share only the internal frame receiver.
+- Expose hardware-trigger profiles in Service, sample source assembly and
+  Designer; permit silence by default and retain the opt-in silence watchdog.
+- Move MVS adapter declarations and implementations into `camera/device`, retain
+  the legacy public include as a forwarding header, and update CMake source
+  lists, device capability metadata and dependent includes.
+- Extend the MVS capture smoke tool with receive-only hardware-trigger mode.
+
+### Tests
+
+- Cover native timing selection, unsupported-only fallback, reusable idle
+  windows, software-response draining, native faults and frame deadlines.
+- Add connected-camera timed-window smoke validation with measured frame rate.
+- Cover fixed trigger spacing with delayed responses, blocked callbacks,
+  multiple outstanding responses, timeout and stop interruption.
+- Cover hardware mode configuration, passive image delivery, idle waiting,
+  unsupported capabilities, device-start failure and profile validation.

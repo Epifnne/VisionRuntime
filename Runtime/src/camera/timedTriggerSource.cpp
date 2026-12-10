@@ -3,11 +3,14 @@
 #include "core/status.hpp"
 #include "logs/logger.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -48,30 +51,47 @@ public:
 			callback_ = std::move(callback);
 			activated_ = false;
 			stopRequested_ = false;
-			responseArrived_ = false;
-			callbackCompleted_ = false;
+			responseDeadlines_.clear();
 			terminal_ = false;
+			capturing_ = false;
+			nativeDeadline_.reset();
 		}
 		try {
 			worker_ = std::jthread([this](std::stop_token) { run(); });
 		} catch (const std::exception& exception) {
-			deliverError(error(core::StatusCode::Internal,
-				std::string("trigger worker failed: ") + exception.what()));
+			callback_ = {};
+			return core::Result<void>::failure(error(
+				core::StatusCode::ResourceExhausted,
+				std::string("failed to create timed trigger scheduling thread: ") +
+					exception.what()));
 		} catch (...) {
-			deliverError(error(core::StatusCode::Internal,
-				"trigger worker failed with an unknown exception"));
 			callback_ = {};
 			return core::Result<void>::failure(error(
 				core::StatusCode::ResourceExhausted,
 				"failed to create timed trigger scheduling thread"));
 		}
 
-		auto acquired = device_->startAcquisition({
-			.mode = AcquisitionMode::SoftwareTrigger,
-			.frameRate = std::nullopt,
-		}, [this](core::Result<vision::Frame> frame) {
+		auto onFrame = [this](core::Result<vision::Frame> frame) {
 			onDeviceFrame(std::move(frame));
-		});
+		};
+		auto acquired = core::Result<void>::failure(error(
+			core::StatusCode::Unsupported, "zero interval uses software triggering"));
+		if (options_.triggerInterval.count() > 0) {
+			nativeTiming_ = true;
+			acquired = device_->startTimedAcquisition(
+				1000.0 / static_cast<double>(options_.triggerInterval.count()), onFrame);
+		}
+		if (!acquired && acquired.status().code() == core::StatusCode::Unsupported) {
+			nativeTiming_ = false;
+			logs::info(acquired.status().toString() + "; using timed software triggers");
+			acquired = device_->capabilities().supportsSoftwareTrigger
+				? device_->startAcquisition({
+					.mode = AcquisitionMode::SoftwareTrigger,
+					.frameRate = std::nullopt,
+				}, onFrame)
+				: core::Result<void>::failure(error(core::StatusCode::Unsupported,
+					"camera supports neither native timed capture nor software triggering"));
+		}
 		if (!acquired) {
 			{
 				std::scoped_lock stateLock(stateMutex_);
@@ -83,6 +103,27 @@ public:
 			return acquired;
 		}
 
+		if (!options_.startPaused) {
+			{
+				std::scoped_lock stateLock(stateMutex_);
+				capturing_ = true;
+				if (nativeTiming_) {
+					nativeDeadline_ = std::chrono::steady_clock::now() +
+						options_.responseTimeout;
+				}
+			}
+			if (nativeTiming_) {
+				auto enabled = device_->setTimedCaptureEnabled(true);
+				if (!enabled) {
+					requestStop();
+					worker_.join();
+					device_->wait();
+					callback_ = {};
+					started_ = true;
+					return enabled;
+				}
+			}
+		}
 		started_ = true;
 		running_ = true;
 		{
@@ -92,6 +133,48 @@ public:
 		stateReady_.notify_all();
 		return core::Result<void>::success();
 	}
+
+	[[nodiscard]] core::Result<void> setCapturing(bool enabled) {
+		std::scoped_lock lifecycleLock(lifecycleMutex_);
+		std::scoped_lock triggerLock(triggerMutex_);
+		{
+			std::scoped_lock lock(stateMutex_);
+			if (!started_ || stopRequested_ || terminal_) {
+				return core::Result<void>::failure(error(core::StatusCode::InvalidState,
+					"capture windows require a started, healthy timed trigger source"));
+			}
+			if (capturing_ == enabled) {
+				return core::Result<void>::success();
+			}
+			if (enabled && !responseDeadlines_.empty()) {
+				return core::Result<void>::failure(error(core::StatusCode::InvalidState,
+					"previous capture window still has outstanding software responses"));
+			}
+			capturing_ = enabled;
+			++windowGeneration_;
+			nativeDeadline_ = enabled && nativeTiming_
+				? std::optional(std::chrono::steady_clock::now() + options_.responseTimeout)
+				: std::nullopt;
+		}
+		if (nativeTiming_) {
+			auto changed = device_->setTimedCaptureEnabled(enabled);
+			if (!changed) {
+				{
+					std::scoped_lock lock(stateMutex_);
+					capturing_ = false;
+					terminal_ = true;
+				}
+				running_ = false;
+				stateReady_.notify_all();
+				device_->requestStop();
+				return changed;
+			}
+		}
+		stateReady_.notify_all();
+		return core::Result<void>::success();
+	}
+
+	[[nodiscard]] bool usesCameraTiming() const noexcept { return nativeTiming_; }
 
 	void requestStop() noexcept {
 		{
@@ -133,29 +216,26 @@ private:
 		try {
 			std::unique_lock lock(stateMutex_);
 			stateReady_.wait(lock, [this] { return activated_ || stopRequested_; });
+			auto nextTrigger = std::chrono::steady_clock::now();
+			auto generation = windowGeneration_;
 			while (!stopRequested_ && !terminal_) {
-				responseArrived_ = false;
-				callbackCompleted_ = false;
-				responseTime_ = {};
-				lock.unlock();
-				auto triggered = device_->softwareTrigger();
-				lock.lock();
-				if (!triggered && !responseArrived_) {
-					terminal_ = true;
-					auto status = triggered.status().withContext("software trigger failed");
-					lock.unlock();
-					deliverError(std::move(status));
-					lock.lock();
-					break;
+				const auto now = std::chrono::steady_clock::now();
+				if (nativeTiming_) {
+					if (!nativeDeadline_) {
+						stateReady_.wait(lock);
+					} else if (now < *nativeDeadline_) {
+						const auto deadline = *nativeDeadline_;
+						stateReady_.wait_until(lock, deadline);
+					} else {
+						terminal_ = true;
+						lock.unlock();
+						deliverError(error(core::StatusCode::DeadlineExceeded,
+							"camera did not deliver a native timed frame before timeout"));
+						lock.lock();
+					}
+					continue;
 				}
-
-				const bool received = stateReady_.wait_for(lock,
-					options_.responseTimeout,
-					[this] { return responseArrived_ || stopRequested_ || terminal_; });
-				if (stopRequested_) {
-					break;
-				}
-				if (!received || (!responseArrived_ && !terminal_)) {
+				if (!responseDeadlines_.empty() && now >= responseDeadlines_.front()) {
 					terminal_ = true;
 					lock.unlock();
 					deliverError(error(core::StatusCode::DeadlineExceeded,
@@ -163,31 +243,95 @@ private:
 					lock.lock();
 					break;
 				}
-				stateReady_.wait(lock,
-					[this] { return callbackCompleted_ || stopRequested_; });
-				if (stopRequested_ || terminal_) {
+				if (!capturing_) {
+					if (responseDeadlines_.empty()) {
+						stateReady_.wait(lock);
+					} else {
+						const auto deadline = responseDeadlines_.front();
+						stateReady_.wait_until(lock, deadline);
+					}
+					continue;
+				}
+				if (generation != windowGeneration_) {
+					generation = windowGeneration_;
+					nextTrigger = now;
+				}
+				if (now < nextTrigger ||
+					(options_.triggerInterval.count() == 0 && !responseDeadlines_.empty())) {
+					auto deadline = nextTrigger;
+					if (!responseDeadlines_.empty()) {
+						deadline = options_.triggerInterval.count() == 0
+							? responseDeadlines_.front()
+							: std::min(deadline, responseDeadlines_.front());
+					}
+					stateReady_.wait_until(lock, deadline);
+					continue;
+				}
+				lock.unlock();
+				core::Result<void> triggered = core::Result<void>::success();
+				{
+					std::scoped_lock triggerLock(triggerMutex_);
+					lock.lock();
+					if (capturing_ && !stopRequested_ && !terminal_ &&
+						generation == windowGeneration_) {
+						responseDeadlines_.push_back(
+							std::chrono::steady_clock::now() + options_.responseTimeout);
+						lock.unlock();
+						triggered = device_->softwareTrigger();
+					} else {
+						lock.unlock();
+					}
+				}
+				lock.lock();
+				if (!triggered && !stopRequested_ && !terminal_) {
+					terminal_ = true;
+					lock.unlock();
+					deliverError(triggered.status().withContext("software trigger failed"));
+					lock.lock();
 					break;
 				}
-				const auto nextFrameDeadline = responseTime_ + options_.triggerInterval;
-				stateReady_.wait_until(lock, nextFrameDeadline,
-					[this] { return stopRequested_ || terminal_; });
+				if (options_.triggerInterval.count() > 0) {
+					nextTrigger += options_.triggerInterval;
+					const auto completedAt = std::chrono::steady_clock::now();
+					if (nextTrigger <= completedAt) {
+						// Keep the original time grid without bursting after a blocked SDK call.
+						nextTrigger += options_.triggerInterval *
+							((completedAt - nextTrigger) / options_.triggerInterval + 1);
+					}
+				}
 			}
+		} catch (const std::exception& exception) {
+			failWorker(error(core::StatusCode::Internal,
+				std::string("trigger worker failed: ") + exception.what()));
 		} catch (...) {
+			failWorker(error(core::StatusCode::Internal,
+				"trigger worker failed with an unknown exception"));
 		}
 		running_ = false;
 		device_->requestStop();
 	}
 
 	void onDeviceFrame(core::Result<vision::Frame> frame) noexcept {
-		const bool succeeded = static_cast<bool>(frame);
 		{
 			std::scoped_lock lock(stateMutex_);
-			if (stopRequested_ || terminal_ || (succeeded && responseArrived_)) {
+			if (stopRequested_ || terminal_ ||
+				(frame && (nativeTiming_ ? !capturing_ : responseDeadlines_.empty()))) {
 				return;
 			}
-			if (succeeded) {
-				responseArrived_ = true;
-				responseTime_ = std::chrono::steady_clock::now();
+			if (frame) {
+				const auto deadline = nativeTiming_
+					? *nativeDeadline_ : responseDeadlines_.front();
+				if (std::chrono::steady_clock::now() >= deadline) {
+					frame = core::Result<vision::Frame>::failure(error(
+						core::StatusCode::DeadlineExceeded,
+						"camera did not deliver a timed frame before timeout"));
+					terminal_ = true;
+				} else if (nativeTiming_) {
+					nativeDeadline_ = std::chrono::steady_clock::now() +
+						options_.triggerInterval + options_.responseTimeout;
+				} else {
+					responseDeadlines_.pop_front();
+				}
 			} else {
 				terminal_ = true;
 			}
@@ -195,20 +339,28 @@ private:
 		stateReady_.notify_all();
 
 		try {
+			std::scoped_lock callbackLock(callbackMutex_);
 			callback_(std::move(frame));
 		} catch (...) {
 			logs::error("trigger frame callback threw an exception");
 		}
 
+	}
+
+	void failWorker(core::Status status) noexcept {
 		{
 			std::scoped_lock lock(stateMutex_);
-			callbackCompleted_ = true;
+			if (stopRequested_ || terminal_) {
+				return;
+			}
+			terminal_ = true;
 		}
-		stateReady_.notify_all();
+		deliverError(std::move(status));
 	}
 
 	void deliverError(core::Status status) noexcept {
 		try {
+			std::scoped_lock callbackLock(callbackMutex_);
 			callback_(core::Result<vision::Frame>::failure(std::move(status)));
 		} catch (...) {
 			logs::error("trigger error callback threw an exception");
@@ -220,6 +372,8 @@ private:
 	FrameCallback callback_;
 	std::mutex lifecycleMutex_;
 	std::mutex waitMutex_;
+	std::mutex callbackMutex_;
+	std::mutex triggerMutex_;
 	std::jthread worker_;
 	std::atomic_bool running_ = false;
 	bool started_ = false;
@@ -227,10 +381,12 @@ private:
 	std::condition_variable stateReady_;
 	bool activated_ = false;
 	bool stopRequested_ = false;
-	bool responseArrived_ = false;
-	bool callbackCompleted_ = false;
 	bool terminal_ = false;
-	std::chrono::steady_clock::time_point responseTime_;
+	bool capturing_ = false;
+	std::atomic_bool nativeTiming_ = false;
+	std::size_t windowGeneration_ = 0;
+	std::optional<std::chrono::steady_clock::time_point> nativeDeadline_;
+	std::deque<std::chrono::steady_clock::time_point> responseDeadlines_;
 };
 
 core::Result<std::unique_ptr<TimedTriggerSource>> TimedTriggerSource::create(
@@ -245,11 +401,6 @@ core::Result<std::unique_ptr<TimedTriggerSource>> TimedTriggerSource::create(
 			core::StatusCode::InvalidArgument,
 			"invalid timed trigger source options"));
 	}
-	if (!device->capabilities().supportsSoftwareTrigger) {
-		return core::Result<std::unique_ptr<TimedTriggerSource>>::failure(error(
-			core::StatusCode::Unsupported,
-			"camera device does not support software trigger"));
-	}
 	auto impl = std::make_unique<Impl>(std::move(device), options);
 	return core::Result<std::unique_ptr<TimedTriggerSource>>::success(
 		std::unique_ptr<TimedTriggerSource>(
@@ -263,6 +414,18 @@ TimedTriggerSource::~TimedTriggerSource() = default;
 
 core::Result<void> TimedTriggerSource::start(FrameCallback callback) {
 	return impl_->start(std::move(callback));
+}
+
+core::Result<void> TimedTriggerSource::beginCapture() {
+	return impl_->setCapturing(true);
+}
+
+core::Result<void> TimedTriggerSource::endCapture() {
+	return impl_->setCapturing(false);
+}
+
+bool TimedTriggerSource::usesCameraTiming() const noexcept {
+	return impl_->usesCameraTiming();
 }
 
 void TimedTriggerSource::requestStop() noexcept {

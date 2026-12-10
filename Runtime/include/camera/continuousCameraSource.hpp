@@ -8,6 +8,8 @@
 
 namespace visionRuntime::camera {
 
+namespace detail { class CameraFrameReceiver; }
+
 class ContinuousCameraSource final : public IFrameSource {
 public:
 	[[nodiscard]] bool failureIsTerminal(
@@ -31,11 +33,10 @@ public:
 	[[nodiscard]] ICameraDevice* cameraDevice() const noexcept override;
 
 private:
-	class Impl;
+	explicit ContinuousCameraSource(
+		std::unique_ptr<detail::CameraFrameReceiver> receiver) noexcept;
 
-	explicit ContinuousCameraSource(std::unique_ptr<Impl> impl) noexcept;
-
-	std::unique_ptr<Impl> impl_;
+	std::unique_ptr<detail::CameraFrameReceiver> receiver_;
 };
 
 } // namespace visionRuntime::camera

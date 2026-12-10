@@ -31,6 +31,7 @@ function(vision_add_runtime targetName)
 		set(VISION_CAMERA_ENUM "CameraSdk::HikMvs")
 		set(VISION_CAMERA_TYPE "HikMvsCamera")
 		set(VISION_CAMERA_NAME "hik-mvs")
+		set(VISION_CAMERA_SUPPORTS_HARDWARE_TRIGGER true)
 		set(VISION_CAMERA_SUPPORTS_SDK_BUFFER_LEASE true)
 	endif()
 
@@ -51,6 +52,7 @@ function(vision_add_runtime targetName)
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/eventTriggerSource.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/fileSource.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/frameSourceFactory.cpp
+		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/hardwareTriggerSource.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/timedTriggerSource.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/logs/logger.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/runtime/eventInspectionSession.cpp
@@ -98,7 +100,7 @@ function(vision_add_runtime targetName)
 	)
 	if(VISION_CAMERA STREQUAL "HIK_MVS")
 		target_sources(${targetName} PRIVATE
-			${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/hikrobotMvsCameraDevice.cpp
+			${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/device/hikrobotMvsCameraDevice.cpp
 		)
 		target_link_libraries(${targetName} PRIVATE Vision::HikMvs)
 	endif()

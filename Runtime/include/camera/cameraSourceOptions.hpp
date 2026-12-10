@@ -1,5 +1,7 @@
 #pragma once
 
+#include "camera/cameraTypes.hpp"
+
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -35,10 +37,25 @@ struct ContinuousCameraSourceOptions {
 	}
 };
 
+struct HardwareTriggerSourceOptions {
+	HardwareTriggerOptions trigger;
+	std::optional<std::chrono::milliseconds> noFrameTimeout;
+
+	[[nodiscard]] bool isValid() const noexcept {
+		return trigger.isValid() &&
+			(!noFrameTimeout || (noFrameTimeout->count() > 0 &&
+				noFrameTimeout->count() <= 86400000));
+	}
+};
+
 struct TimedTriggerSourceOptions {
-	// Minimum interval measured from the previous successful frame arrival.
+	// Prefer native timing; otherwise schedule software triggers on a fixed grid.
+	// The period is independent of frame arrival and callback completion.
+	// Zero disables pacing and waits for each response before triggering again.
 	std::chrono::milliseconds triggerInterval{100};
 	std::chrono::milliseconds responseTimeout{1000};
+	// Arm without capturing; beginCapture()/endCapture() control reusable windows.
+	bool startPaused = false;
 
 	[[nodiscard]] bool isValid() const noexcept {
 		return triggerInterval.count() >= 0 && responseTimeout.count() > 0;

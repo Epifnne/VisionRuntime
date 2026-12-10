@@ -1,4 +1,4 @@
-#include "camera/hikrobotMvsCameraDevice.hpp"
+#include "camera/device/hikrobotMvsCameraDevice.hpp"
 #include "hikrobotMvsImageRotation.hpp"
 
 #include "core/status.hpp"
@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <iomanip>
 #include <limits>
@@ -287,6 +288,7 @@ private:
 		.supportsHardwareTimestamp = false,
 		.supportsSdkBufferLease = true,
 		.supportsUserBuffers = false,
+		.supportsHardwareTrigger = true,
 	};
 }
 
@@ -368,7 +370,8 @@ public:
 	}
 
 	[[nodiscard]] core::Result<void> startAcquisition(
-		CameraAcquisitionOptions acquisition, FrameCallback callback) {
+		CameraAcquisitionOptions acquisition, FrameCallback callback,
+		bool timed = false) {
 		std::scoped_lock lock(lifecycleMutex_);
 		if (started_) {
 			return core::Result<void>::failure(error(
@@ -390,12 +393,44 @@ public:
 				core::StatusCode::InvalidArgument,
 				"MVS acquisition frame rate is out of range"));
 		}
+		if (timed) {
+			for (const auto* node : {"AcquisitionMode", "AcquisitionStart",
+				"AcquisitionStop", "AcquisitionFrameRateEnable", "AcquisitionFrameRate"}) {
+				MV_XML_AccessMode access = AM_Undefined;
+				const auto queried = MV_XML_GetNodeAccessMode(device_->handle(), node, &access);
+				// MVS also reports absent XML nodes with this SDK-unnamed code.
+				if (static_cast<unsigned int>(queried) == 0x80000109U ||
+					(queried == MV_OK && access == AM_NI)) {
+					return core::Result<void>::failure(error(core::StatusCode::Unsupported,
+						std::string("camera has no native timed-window node: ") + node));
+				}
+				if (queried != MV_OK) {
+					return core::Result<void>::failure(mvsError(node, queried));
+				}
+			}
+			MVCC_FLOATVALUE limits{};
+			const auto queried = MV_CC_GetFloatValue(
+				device_->handle(), "AcquisitionFrameRate", &limits);
+			if (queried != MV_OK) {
+				return core::Result<void>::failure(mvsError("get native frame rate", queried));
+			}
+			if (*acquisition.frameRate < limits.fMin || *acquisition.frameRate > limits.fMax) {
+				return core::Result<void>::failure(error(core::StatusCode::Unsupported,
+					"native camera timing cannot implement the requested frame rate"));
+			}
+			const auto configured = MV_CC_SetEnumValueByString(
+				device_->handle(), "AcquisitionMode", "Continuous");
+			if (configured != MV_OK) {
+				return core::Result<void>::failure(mvsError("set continuous acquisition", configured));
+			}
+		}
 		unsigned int triggerMode;
 		switch (acquisition.mode) {
 		case AcquisitionMode::Continuous:
 			triggerMode = MV_TRIGGER_MODE_OFF;
 			break;
 		case AcquisitionMode::SoftwareTrigger:
+		case AcquisitionMode::HardwareTrigger:
 			triggerMode = MV_TRIGGER_MODE_ON;
 			break;
 		default:
@@ -405,9 +440,17 @@ public:
 		}
 		auto status = MV_CC_SetEnumValue(
 			device_->handle(), "TriggerMode", triggerMode);
-		if (status == MV_OK && triggerMode == MV_TRIGGER_MODE_ON) {
+		if (status == MV_OK && acquisition.mode == AcquisitionMode::SoftwareTrigger) {
 			status = MV_CC_SetEnumValue(
 				device_->handle(), "TriggerSource", MV_TRIGGER_SOURCE_SOFTWARE);
+		}
+		if (status == MV_OK && acquisition.mode == AcquisitionMode::HardwareTrigger) {
+			status = MV_CC_SetEnumValueByString(device_->handle(),
+				"TriggerSource", acquisition.hardwareTrigger->line.c_str());
+		}
+		if (status == MV_OK && acquisition.mode == AcquisitionMode::HardwareTrigger) {
+			status = MV_CC_SetEnumValueByString(device_->handle(),
+				"TriggerActivation", acquisition.hardwareTrigger->activation.c_str());
 		}
 		if (status == MV_OK && acquisition.frameRate) {
 			status = MV_CC_SetBoolValue(
@@ -421,10 +464,14 @@ public:
 			return core::Result<void>::failure(
 				mvsError("configure MVS acquisition", status));
 		}
-		status = MV_CC_StartGrabbing(device_->handle());
-		if (status != MV_OK) {
-			return core::Result<void>::failure(mvsError("MV_CC_StartGrabbing", status));
+		if (!timed) {
+			status = MV_CC_StartGrabbing(device_->handle());
+			if (status != MV_OK) {
+				return core::Result<void>::failure(mvsError("MV_CC_StartGrabbing", status));
+			}
 		}
+		nativeTimed_ = timed;
+		grabbingStarted_ = !timed;
 		stopSource_ = std::stop_source{};
 		running_ = true;
 		try {
@@ -434,7 +481,10 @@ public:
 			});
 		} catch (...) {
 			running_ = false;
-			MV_CC_StopGrabbing(device_->handle());
+			if (grabbingStarted_) {
+				MV_CC_StopGrabbing(device_->handle());
+				grabbingStarted_ = false;
+			}
 			return core::Result<void>::failure(error(
 				core::StatusCode::ResourceExhausted,
 				"failed to create MVS acquisition thread"));
@@ -444,9 +494,43 @@ public:
 		return core::Result<void>::success();
 	}
 
+	[[nodiscard]] core::Result<void> setTimedCaptureEnabled(bool enabled) {
+		std::scoped_lock lock(lifecycleMutex_);
+		if (!nativeTimed_ || !started_ || !running_ || stopSource_.stop_requested()) {
+			return core::Result<void>::failure(error(core::StatusCode::InvalidState,
+				"native timed capture requires a healthy prepared MVS device"));
+		}
+		if (nativeCapturing_ == enabled) {
+			return core::Result<void>::success();
+		}
+		int status;
+		if (enabled && !grabbingStarted_) {
+			status = MV_CC_StartGrabbing(device_->handle());
+			if (status == MV_OK) {
+				grabbingStarted_ = true;
+			}
+		} else {
+			if (enabled) {
+				status = MV_CC_ClearImageBuffer(device_->handle());
+				if (status != MV_OK) {
+					return core::Result<void>::failure(mvsError("clear timed capture buffers", status));
+				}
+			}
+			status = MV_CC_SetCommandValue(device_->handle(),
+				enabled ? "AcquisitionStart" : "AcquisitionStop");
+		}
+		if (status != MV_OK) {
+			return core::Result<void>::failure(mvsError("change native capture window", status));
+		}
+		nativeCapturing_ = enabled;
+		grabbingReady_.notify_all();
+		return core::Result<void>::success();
+	}
+
 	void requestStop() noexcept {
 		std::scoped_lock lock(lifecycleMutex_);
 		stopSource_.request_stop();
+		grabbingReady_.notify_all();
 	}
 
 	void wait() noexcept {
@@ -465,9 +549,12 @@ public:
 			worker = std::move(worker_);
 		}
 		worker.join();
-		MV_CC_StopGrabbing(device_->handle());
 		{
 			std::scoped_lock lock(lifecycleMutex_);
+			if (grabbingStarted_) {
+				MV_CC_StopGrabbing(device_->handle());
+				grabbingStarted_ = false;
+			}
 			running_ = false;
 			joining_ = false;
 		}
@@ -542,6 +629,12 @@ private:
 		std::uint64_t sequenceNumber = 0;
 		bool hasPreviousFrame = false;
 		try {
+		{
+			std::unique_lock lock(lifecycleMutex_);
+			grabbingReady_.wait(lock, [&] {
+				return grabbingStarted_ || stopToken.stop_requested();
+			});
+		}
 		while (!stopToken.stop_requested()) {
 			MV_FRAME_OUT sdkFrame{};
 			const auto timeout = static_cast<unsigned int>(options_.frameTimeout.count());
@@ -602,12 +695,16 @@ private:
 	std::shared_ptr<DeviceState> device_;
 	std::mutex waitMutex_;
 	mutable std::mutex lifecycleMutex_;
+	std::condition_variable grabbingReady_;
 	std::stop_source stopSource_;
 	std::jthread worker_;
 	std::atomic_bool running_ = false;
 	AcquisitionMode acquisitionMode_ = AcquisitionMode::Continuous;
 	bool started_ = false;
 	bool joining_ = false;
+	bool nativeTimed_ = false;
+	bool nativeCapturing_ = false;
+	bool grabbingStarted_ = false;
 };
 
 core::Result<std::vector<CameraDeviceInfo>> HikrobotMvsCameraDevice::enumerate() {
@@ -771,6 +868,15 @@ bool HikrobotMvsCameraDevice::isAcquiring() const noexcept {
 }
 core::Result<void> HikrobotMvsCameraDevice::softwareTrigger() {
 	return impl_->softwareTrigger();
+}
+core::Result<void> HikrobotMvsCameraDevice::startTimedAcquisition(
+	double frameRate, FrameCallback callback) {
+	return impl_->startAcquisition({
+		.mode = AcquisitionMode::Continuous, .frameRate = frameRate},
+		std::move(callback), true);
+}
+core::Result<void> HikrobotMvsCameraDevice::setTimedCaptureEnabled(bool enabled) {
+	return impl_->setTimedCaptureEnabled(enabled);
 }
 core::Result<void> HikrobotMvsCameraDevice::setExposureMicroseconds(
 	double exposureMicroseconds) {

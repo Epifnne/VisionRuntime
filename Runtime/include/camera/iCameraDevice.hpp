@@ -21,9 +21,11 @@ namespace visionRuntime::camera {
  * for the requested mode and optional device frame rate, then starts serialized
  * frame delivery. In
  * SoftwareTrigger mode no frame is requested until softwareTrigger() is called.
+ * HardwareTrigger mode receives frames driven by the configured input line;
+ * softwareTrigger() is not used.
  *
- * After startAcquisition() succeeds, every later startAcquisition() call returns
- * InvalidState. requestStop() is thread-safe, non-blocking and idempotent.
+ * After either acquisition start method succeeds, every later acquisition
+ * start returns InvalidState. requestStop() is thread-safe, non-blocking and idempotent.
  * wait() is idempotent and guarantees that no callback can begin after it
  * returns. A frame callback may request stop, but must not call wait().
  */
@@ -39,6 +41,17 @@ public:
 	virtual core::Result<void> softwareTrigger() = 0;
 
 	/**
+	 * Prepare native, fixed-rate acquisition without starting exposures.
+	 * Unsupported must leave acquisition unstarted and permit software fallback.
+	 * Other failures must be returned, not treated as missing capabilities.
+	 * A successful call has the same single-use/callback lifetime as
+	 * startAcquisition(); setTimedCaptureEnabled() controls reusable windows.
+	 */
+	virtual core::Result<void> startTimedAcquisition(
+		double frameRate, FrameCallback callback);
+	virtual core::Result<void> setTimedCaptureEnabled(bool enabled);
+
+	/**
 	 * Runtime exposure/gain tuning. May be called before startAcquisition() and
 	 * while acquiring; the device applies the value immediately and disables the
 	 * corresponding auto mode. Values must be finite, exposure must be positive
@@ -52,6 +65,18 @@ public:
 	[[nodiscard]] virtual const CameraCapabilities& capabilities() const noexcept = 0;
 	[[nodiscard]] virtual vision::FrameSpec outputSpec() const = 0;
 };
+
+inline core::Result<void> ICameraDevice::startTimedAcquisition(double, FrameCallback) {
+	return core::Result<void>::failure(core::Status::error(
+		core::StatusCode::Unsupported,
+		"camera device does not support native timed capture windows"));
+}
+
+inline core::Result<void> ICameraDevice::setTimedCaptureEnabled(bool) {
+	return core::Result<void>::failure(core::Status::error(
+		core::StatusCode::Unsupported,
+		"camera device does not support native timed capture windows"));
+}
 
 inline core::Result<void> ICameraDevice::setExposureMicroseconds(double) {
 	return core::Result<void>::failure(core::Status::error(

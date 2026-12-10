@@ -49,10 +49,82 @@ valid. Example directory and camera entries:
 
 Camera sources require a build with `VISION_CAMERA_SDK=HIK_MVS`; directory replay
 does not. `timedTrigger` cameras also accept `triggerIntervalMilliseconds` and
-`responseTimeoutMilliseconds`. Exposure, gain, frame rate and buffer limits use
+`responseTimeoutMilliseconds`. Positive intervals first ask the device for native
+fixed-rate capture windows. MVS probes acquisition start/stop and frame-rate
+nodes, prepares without exposures, then starts/stops camera acquisition per
+window. Only `Unsupported` during preparation falls back to software triggering;
+invalid settings, transport errors and later native-control failures are returned.
+Valid periods outside the camera's native frame-rate range also use software
+timing. Adapters without native-window support take the same fallback path.
+The source starts capturing immediately by default, preserving existing callers.
+For explicitly controlled windows in C++:
+
+```cpp
+auto made = TimedTriggerSource::create(std::move(device), {
+    .triggerInterval = std::chrono::milliseconds{100},
+    .responseTimeout = std::chrono::milliseconds{1000},
+    .startPaused = true,
+});
+// Check every Result, including start(), beginCapture() and endCapture().
+// start(callback) arms the source; beginCapture() starts a window.
+// endCapture() closes it; repeat begin/end for subsequent workpieces.
+// requestStop()/wait() permanently shut down the single-use source.
+```
+
+`startPaused` is currently a C++ option, not a Service profile field.
+`usesCameraTiming()` reports the selected timing path after a successful start.
+Invoke the blocking begin/end controls outside frame callbacks.
+There is no silence timeout while a window is idle. Native timing waits up to
+`responseTimeout` for the first frame and a period plus that timeout thereafter.
+Software triggers use a fixed steady-clock grid independent of frame arrival and
+callbacks; outstanding responses are tracked FIFO and still delivered after
+`endCapture()`. A new software window is rejected until those responses drain,
+and their timeout remains terminal. End prevents new triggers, not completion of
+an exposure already in flight. Any trigger failure or device error is terminal.
+Zero intervals retain software-only, response-driven triggering.
+Software scheduling is not hard real-time: SDK/scheduler delays skip elapsed
+slots rather than issuing catch-up bursts. Select a sustainable period.
+Native timing likewise does not guarantee transport latency or a frame rate
+that exposure and bandwidth cannot sustain.
+Validate a connected camera with `hikMvsCaptureSmoke <serial> timed`: it checks
+two 10 fps windows, idle callbacks and native frame-counter continuity.
+
+Exposure, gain, frame rate and buffer limits use
 the existing Service profile schema. Single-source products require exactly one
 entry; batch products accept multiple entries. Anomaly, brightness, event and
 CUDA pipelines require Gray8; YOLO also supports BGR8/BGRA8.
+
+For a PLC wired directly to a camera trigger input:
+
+```json
+{"id":"camera1","type":"camera","ipAddress":"192.168.1.10","pixelFormat":"gray8","mode":"hardwareTrigger","triggerLine":"Line0","triggerActivation":"RisingEdge"}
+```
+
+`triggerLine` accepts `Line0`-`Line3` (default `Line0`), and
+`triggerActivation` accepts `RisingEdge` or `FallingEdge` (default `RisingEdge`).
+The camera must support the selected input and edge; initialization fails
+explicitly if configuration is unsupported. Ensure correct input wiring,
+electrical levels and camera line direction. Do not specify `frameRate`.
+Runtime starts acquisition and only receives images; it does not issue software
+triggers or correlate PLC pulses with workpiece IDs.
+
+Absence of PLC pulses is normal: by default there is no silence watchdog.
+`noFrameTimeoutMilliseconds`, when explicitly set, stops the source after that
+much silence from startup or the last delivered device result. This detects
+silence, not an individual missed PLC trigger. Timed-source
+`triggerIntervalMilliseconds` and `responseTimeoutMilliseconds` do not control
+hardware-triggered acquisition. SDK errors are forwarded as terminal faults;
+hardware timestamps and pulse-to-frame association are not added by this mode.
+
+In C++, use `HardwareCameraSourceConfig` with `FrameSourceFactory`, or
+`HardwareTriggerSource::create` with `HardwareTriggerSourceOptions`.
+`ContinuousCameraSource` is exclusively for camera free-run; the two sources
+share an internal frame receiver, not a public inheritance relationship.
+`ICameraDevice::startAcquisition` also accepts
+`AcquisitionMode::HardwareTrigger` with `HardwareTriggerOptions`.
+The HIK_MVS build includes `hikMvsCaptureSmoke <serial> hardware`; it waits for
+10 PLC-driven images, with a five-second wait per image. Optional arguments are
+`<exposureMicroseconds> <gain> <triggerLine> <triggerActivation>`.
 
 `anomalyDirectory/profile.json` is the single-source starter.
 `anomalyDirectory/profile-batch.json` uses the same executable for multiple

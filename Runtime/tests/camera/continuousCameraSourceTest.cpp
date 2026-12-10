@@ -1,8 +1,7 @@
 #include "camera/continuousCameraSource.hpp"
+#include "fakeCameraDevice.hpp"
 
 #include "core/status.hpp"
-#include "core/tensorBuffer.hpp"
-#include "memory/cpuAllocator.hpp"
 
 #include <gtest/gtest.h>
 
@@ -12,89 +11,7 @@
 #include <atomic>
 #include <future>
 
-namespace {
-
-class FakeCameraDevice final : public visionRuntime::camera::ICameraDevice {
-public:
-	visionRuntime::core::Result<void> startAcquisition(
-		visionRuntime::camera::CameraAcquisitionOptions options,
-		visionRuntime::camera::FrameCallback callback) override {
-		++startCount;
-		lastOptions = options;
-		if (failNextStart) {
-			failNextStart = false;
-			return visionRuntime::core::Result<void>::failure(
-				visionRuntime::core::Status::error(
-					visionRuntime::core::StatusCode::Unavailable,
-					"fake start failure"));
-		}
-		callback_ = std::move(callback);
-		acquiring = true;
-		return visionRuntime::core::Result<void>::success();
-	}
-
-	void requestStop() noexcept override {
-		++stopCount;
-		acquiring = false;
-	}
-
-	void wait() noexcept override {
-		++waitCount;
-		acquiring = false;
-		callback_ = {};
-	}
-
-	[[nodiscard]] bool isAcquiring() const noexcept override {
-		return acquiring;
-	}
-
-	visionRuntime::core::Result<void> softwareTrigger() override {
-		return visionRuntime::core::Result<void>::failure(
-			visionRuntime::core::Status::error(
-				visionRuntime::core::StatusCode::Unsupported,
-				"fake device has no trigger"));
-	}
-
-	[[nodiscard]] const visionRuntime::camera::CameraDeviceInfo& deviceInfo()
-		const noexcept override {
-		return deviceInfo_;
-	}
-
-	[[nodiscard]] const visionRuntime::camera::CameraCapabilities& capabilities()
-		const noexcept override {
-		return capabilities_;
-	}
-
-	[[nodiscard]] visionRuntime::vision::FrameSpec outputSpec() const override {
-		return {{visionRuntime::vision::PixelFormat::Gray8}, 1, 1,
-			visionRuntime::core::Device::cpu()};
-	}
-
-	void emitFrame() {
-		if (!callback_) {
-			return;
-		}
-		auto buffer = visionRuntime::memory::CpuAllocator{}.allocate(1);
-		auto frame = visionRuntime::vision::Frame::create(
-			std::move(buffer).value(), 1, 1,
-			visionRuntime::vision::PixelFormat::Gray8);
-		callback_(std::move(frame));
-	}
-
-	visionRuntime::camera::CameraAcquisitionOptions lastOptions;
-	std::size_t startCount = 0;
-	std::atomic_size_t stopCount{0};
-	std::size_t waitCount = 0;
-	bool failNextStart = false;
-	std::atomic_bool acquiring{false};
-
-private:
-	visionRuntime::camera::FrameCallback callback_;
-	visionRuntime::camera::CameraDeviceInfo deviceInfo_;
-	visionRuntime::camera::CameraCapabilities capabilities_;
-};
-
-} // namespace
+using visionRuntime::camera::test::FakeCameraDevice;
 
 TEST(ContinuousCameraSourceTest, RejectsMissingDeviceAndInvalidOptions) {
 	using namespace visionRuntime;
@@ -134,6 +51,7 @@ TEST(ContinuousCameraSourceTest, ForwardsContinuousAcquisitionAndLifecycle) {
 	EXPECT_EQ(devicePointer->startCount, 1U);
 	EXPECT_EQ(devicePointer->lastOptions.mode, camera::AcquisitionMode::Continuous);
 	EXPECT_EQ(devicePointer->lastOptions.frameRate, 25.0);
+	EXPECT_FALSE(devicePointer->lastOptions.hardwareTrigger);
 
 	devicePointer->emitFrame();
 	EXPECT_EQ(frameCount, 1U);

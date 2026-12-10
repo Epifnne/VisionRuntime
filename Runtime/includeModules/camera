@@ -5,4 +5,5 @@
 #include "camera/cameraTypes.hpp"
 #include "camera/frameSourceConfig.hpp"
 #include "camera/frameSourceFactory.hpp"
+#include "camera/hardwareTriggerSource.hpp"
 #include "camera/iFrameSource.hpp"

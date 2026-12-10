@@ -40,7 +40,7 @@ private:
 	std::filesystem::path path_;
 };
 
-static_assert(std::variant_size_v<visionRuntime::camera::FrameSourceConfig> == 3);
+static_assert(std::variant_size_v<visionRuntime::camera::FrameSourceConfig> == 4);
 
 } // namespace
 
@@ -74,6 +74,10 @@ TEST(FrameSourceFactoryTest, RejectsCameraSourcesWithoutCameraSdk) {
 		auto timedSource = camera::FrameSourceFactory::create(timed);
 		ASSERT_FALSE(timedSource);
 		EXPECT_EQ(timedSource.status().code(), core::StatusCode::Unsupported);
+		const camera::FrameSourceConfig hardware = camera::HardwareCameraSourceConfig{};
+		auto hardwareSource = camera::FrameSourceFactory::create(hardware);
+		ASSERT_FALSE(hardwareSource);
+		EXPECT_EQ(hardwareSource.status().code(), core::StatusCode::Unsupported);
 	}
 }
 
@@ -94,4 +98,9 @@ TEST(FrameSourceFactoryTest, ValidatesSourceOptionsBeforeCreatingCamera) {
 	auto timedSource = camera::FrameSourceFactory::create(timed);
 	ASSERT_FALSE(timedSource);
 	EXPECT_EQ(timedSource.status().code(), core::StatusCode::InvalidArgument);
+	const camera::FrameSourceConfig hardware = camera::HardwareCameraSourceConfig{
+		.source = {.trigger = {.line = "Software"}}};
+	auto hardwareSource = camera::FrameSourceFactory::create(hardware);
+	ASSERT_FALSE(hardwareSource);
+	EXPECT_EQ(hardwareSource.status().code(), core::StatusCode::InvalidArgument);
 }

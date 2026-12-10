@@ -5,8 +5,10 @@ vendor-neutral pipelines, and deployable inference plugins.
 
 ## Capabilities
 
-- Directory replay and Hikrobot MVS acquisition with continuous, timed software,
-  and explicitly correlated event triggers.
+- Directory replay and Hikrobot MVS acquisition with continuous, native-first timed,
+  PLC hardware-input, and explicitly correlated software-event triggers.
+  Timed sources support reusable capture windows with software fallback; see
+  [source timing and limitations](Samples/README.md#sources-and-paths).
 - Move-only frames, pooled buffers, and composable typed preprocessing.
 - Serial, stage-parallel, whole-image task-parallel, and batch execution.
 - Typed DAG construction and explicit C++ graph execution with bounded workers,
@@ -49,6 +51,17 @@ Nonzero rotation requires Gray8/RGB8/BGR8 and produces an owned read-only image;
 quarter turns swap width and height. Preview and processing receive the same
 rotated frame. Zero rotation retains SDK buffer leasing; changing rotation
 requires recreating the device.
+
+For workpiece capture windows, C++ timed-source callers can set `startPaused`,
+then call `beginCapture()`/`endCapture()`. Native camera timing is probed first;
+unsupported preparation falls back to software timing. These window controls
+are not currently exposed through Service profiles.
+
+For PLC-driven acquisition, use camera profile mode `hardwareTrigger` with
+`triggerLine` (`Line0`-`Line3`) and `triggerActivation`
+(`RisingEdge`/`FallingEdge`). Runtime only receives images; it sends no software
+triggers. Supported inputs depend on the camera; see
+[source configuration](Samples/README.md#sources-and-paths).
 
 ## Build and Test
 

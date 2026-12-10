@@ -25,7 +25,19 @@ enum class CameraTransport {
 
 enum class AcquisitionMode {
 	Continuous,
-	SoftwareTrigger
+	SoftwareTrigger,
+	HardwareTrigger
+};
+
+struct HardwareTriggerOptions {
+	std::string line = "Line0";
+	std::string activation = "RisingEdge";
+
+	[[nodiscard]] bool isValid() const noexcept {
+		return (line == "Line0" || line == "Line1" ||
+			line == "Line2" || line == "Line3") &&
+			(activation == "RisingEdge" || activation == "FallingEdge");
+	}
 };
 
 // Clockwise output rotation, fixed for the lifetime of a camera device.
@@ -39,13 +51,17 @@ enum class ImageRotation {
 struct CameraAcquisitionOptions {
 	AcquisitionMode mode = AcquisitionMode::Continuous;
 	std::optional<double> frameRate;
+	std::optional<HardwareTriggerOptions> hardwareTrigger;
 
 	[[nodiscard]] bool isValid() const noexcept {
 		switch (mode) {
 		case AcquisitionMode::Continuous:
-			return !frameRate || (std::isfinite(*frameRate) && *frameRate > 0.0);
+			return !hardwareTrigger &&
+				(!frameRate || (std::isfinite(*frameRate) && *frameRate > 0.0));
 		case AcquisitionMode::SoftwareTrigger:
-			return !frameRate;
+			return !frameRate && !hardwareTrigger;
+		case AcquisitionMode::HardwareTrigger:
+			return !frameRate && hardwareTrigger && hardwareTrigger->isValid();
 		}
 		return false;
 	}
@@ -78,6 +94,7 @@ struct CameraCapabilities {
 	bool supportsHardwareTimestamp = false;
 	bool supportsSdkBufferLease = false;
 	bool supportsUserBuffers = false;
+	bool supportsHardwareTrigger = false;
 };
 
 } // namespace visionRuntime::camera

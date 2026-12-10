@@ -77,6 +77,45 @@ TEST(ProfileLoaderTest, EventTriggerRequiresBusinessOwnedRuntime) {
 	}
 }
 
+TEST(ProfileLoaderTest, ParsesAndValidatesHardwareTriggerConfiguration) {
+	TemporaryProfile fixture;
+	for (const std::string fields : {
+		R"("triggerLine":"Line2","triggerActivation":"FallingEdge")",
+		R"("triggerLine":"Line0","triggerActivation":"RisingEdge")",
+		R"("triggerLine":"Software","triggerActivation":"RisingEdge")",
+		R"("triggerLine":"Line0","triggerActivation":"LevelHigh")",
+		R"("triggerLine":"Line0","frameRate":30)",
+		R"("triggerLine":0)",
+		R"("triggerLine":"Line0","noFrameTimeoutMilliseconds":0)"}) {
+		SCOPED_TRACE(fields);
+		const auto path = fixture.write(std::string(R"({
+			"schemaVersion":{"major":1},"id":"hardware","runtimeProduct":"test",
+			"sources":[{"id":"cam0","type":"camera","mode":"hardwareTrigger",)") +
+			fields + "}]}");
+		auto result = ProfileLoader::load(path);
+		const bool valid = fields.find("FallingEdge") != std::string::npos ||
+			fields == R"("triggerLine":"Line0","triggerActivation":"RisingEdge")";
+		ASSERT_EQ(static_cast<bool>(result), valid);
+		if (valid) {
+			EXPECT_EQ(result->sources[0].camera.hardwareTrigger.line,
+				fields.find("Line2") != std::string::npos ? "Line2" : "Line0");
+			EXPECT_EQ(result->sources[0].camera.hardwareTrigger.activation,
+				fields.find("FallingEdge") != std::string::npos ? "FallingEdge" : "RisingEdge");
+			EXPECT_FALSE(result->sources[0].camera.noFrameTimeout);
+		} else {
+			EXPECT_EQ(result.status().code(), visionRuntime::core::StatusCode::InvalidArgument);
+		}
+	}
+	const auto path = fixture.write(R"({
+		"schemaVersion":{"major":1},"id":"hardware",
+		"sources":[{"id":"cam0","type":"camera","mode":"hardwareTrigger"}],
+		"model":{"packagePath":".","backendId":"fake","device":"CPU","pluginDirectory":"plugins"}
+	})");
+	auto defaults = ProfileLoader::load(path);
+	ASSERT_TRUE(defaults) << defaults.status().toString();
+	EXPECT_EQ(defaults->sources[0].camera.hardwareTrigger.line, "Line0");
+	EXPECT_EQ(defaults->sources[0].camera.hardwareTrigger.activation, "RisingEdge");
+}
 TEST(ProfileLoaderTest, ParsesDirectoryAndCameraSources) {
 	TemporaryProfile fixture;
 	const auto path = fixture.write(R"({

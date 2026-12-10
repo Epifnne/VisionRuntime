@@ -5,7 +5,8 @@
 #include "camera/cameraSourceOptions.hpp"
 #include "camera/continuousCameraSource.hpp"
 #include "camera/fileSource.hpp"
-#include "camera/hikrobotMvsCameraDevice.hpp"
+#include "camera/device/hikrobotMvsCameraDevice.hpp"
+#include "camera/hardwareTriggerSource.hpp"
 #include "camera/timedTriggerSource.hpp"
 #include "config/buildProfile.hpp"
 #include "config/deploymentConfig.hpp"
@@ -145,6 +146,19 @@ struct SourceBuild {
 		options.responseTimeout = cameraProfile.responseTimeout;
 		auto source = camera::TimedTriggerSource::create(
 			std::move(device).value(), options);
+		if (!source) {
+			return failure<SourceBuild>(source.status().code(),
+				std::string(source.status().message()));
+		}
+		return core::Result<SourceBuild>::success(
+			SourceBuild{std::move(source).value(), devicePointer});
+	}
+
+	if (cameraProfile.mode == "hardwareTrigger") {
+		auto source = camera::HardwareTriggerSource::create(
+			std::move(device).value(),
+			{.trigger = cameraProfile.hardwareTrigger,
+				.noFrameTimeout = cameraProfile.noFrameTimeout});
 		if (!source) {
 			return failure<SourceBuild>(source.status().code(),
 				std::string(source.status().message()));

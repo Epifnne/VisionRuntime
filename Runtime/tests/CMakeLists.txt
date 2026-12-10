@@ -195,6 +195,13 @@ target_include_directories(continuousCameraSourceTest PRIVATE ${PROJECT_SOURCE_D
 target_link_libraries(continuousCameraSourceTest PRIVATE visionRuntime GTest::gtest_main)
 gtest_discover_tests(continuousCameraSourceTest)
 
+add_executable(hardwareTriggerSourceTest
+	camera/hardwareTriggerSourceTest.cpp
+)
+target_include_directories(hardwareTriggerSourceTest PRIVATE ${PROJECT_SOURCE_DIR}/Runtime/include)
+target_link_libraries(hardwareTriggerSourceTest PRIVATE visionRuntime GTest::gtest_main)
+gtest_discover_tests(hardwareTriggerSourceTest)
+
 add_executable(frameSourceFactoryTest
 	camera/frameSourceFactoryTest.cpp
 )

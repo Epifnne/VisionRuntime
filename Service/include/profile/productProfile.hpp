@@ -43,6 +43,7 @@ struct CameraSourceProfile {
 	std::chrono::milliseconds triggerInterval{100};
 	std::chrono::milliseconds responseTimeout{1000};
 	std::optional<std::chrono::milliseconds> noFrameTimeout;
+	visionRuntime::camera::HardwareTriggerOptions hardwareTrigger;
 	visionRuntime::camera::ImageRotation rotation =
 		visionRuntime::camera::ImageRotation::None;
 };

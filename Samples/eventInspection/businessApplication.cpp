@@ -1,7 +1,7 @@
 #include "businessContract.hpp"
 #include "simulatedCamera.hpp"
 #include "replayCamera.hpp"
-#include "camera/hikrobotMvsCameraDevice.hpp"
+#include "camera/device/hikrobotMvsCameraDevice.hpp"
 #include "config/buildProfile.hpp"
 #include "exports/productEntry.hpp"
 #include "pipeline/openCvPipelineBuilder.hpp"

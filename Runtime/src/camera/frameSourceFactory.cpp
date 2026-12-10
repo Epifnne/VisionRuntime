@@ -2,7 +2,8 @@
 
 #include "camera/continuousCameraSource.hpp"
 #include "camera/fileSource.hpp"
-#include "camera/hikrobotMvsCameraDevice.hpp"
+#include "camera/device/hikrobotMvsCameraDevice.hpp"
+#include "camera/hardwareTriggerSource.hpp"
 #include "camera/iCameraDevice.hpp"
 #include "camera/timedTriggerSource.hpp"
 #include "config/buildProfile.hpp"
@@ -58,6 +59,23 @@ template<config::CameraSdk Sdk = config::BuildProfile::cameraSdk>
 			device.status().withContext("camera " + config.device.ipAddress));
 	}
 	return upcast<IFrameSource>(ContinuousCameraSource::create(
+		std::move(device).value(), config.source));
+}
+
+[[nodiscard]] core::Result<std::unique_ptr<IFrameSource>> createSource(
+	const HardwareCameraSourceConfig& config) {
+	if (!config.source.isValid()) {
+		return core::Result<std::unique_ptr<IFrameSource>>::failure(
+			core::Status::error(core::StatusCode::InvalidArgument,
+				"invalid hardware trigger source options")
+				.withContext("camera " + config.device.ipAddress));
+	}
+	auto device = createCameraDevice(config.device);
+	if (!device) {
+		return core::Result<std::unique_ptr<IFrameSource>>::failure(
+			device.status().withContext("camera " + config.device.ipAddress));
+	}
+	return upcast<IFrameSource>(HardwareTriggerSource::create(
 		std::move(device).value(), config.source));
 }
 

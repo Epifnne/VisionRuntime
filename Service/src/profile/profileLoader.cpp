@@ -135,6 +135,18 @@ void parseSource(
 		if (document.contains("frameRate")) {
 			source.camera.frameRate = document.at("frameRate").get<double>();
 		}
+		if (source.camera.mode == "hardwareTrigger") {
+			source.camera.hardwareTrigger.line =
+				document.value("triggerLine", std::string("Line0"));
+			source.camera.hardwareTrigger.activation =
+				document.value("triggerActivation", std::string("RisingEdge"));
+			if (!source.camera.hardwareTrigger.isValid() || source.camera.frameRate) {
+				throw nlohmann::json::other_error::create(501,
+					"hardwareTrigger requires triggerLine Line0-Line3, "
+					"triggerActivation RisingEdge/FallingEdge, and no frameRate",
+					&document);
+			}
+		}
 		source.camera.triggerInterval = millisecondsValue(
 			document.value("triggerIntervalMilliseconds", nlohmann::json(100)));
 		source.camera.responseTimeout = millisecondsValue(
@@ -201,9 +213,11 @@ core::Result<ProductProfile> ProfileLoader::load(
 			if (source.type == "camera" &&
 				source.camera.mode != "continuous" &&
 				source.camera.mode != "timedTrigger" &&
+				source.camera.mode != "hardwareTrigger" &&
 				!(source.camera.mode == "eventTrigger" && !profile.runtimeProduct.empty())) {
 				return invalid(core::StatusCode::InvalidArgument,
-					"camera mode must be continuous, timedTrigger, or eventTrigger for a custom product");
+					"camera mode must be continuous, timedTrigger, hardwareTrigger, "
+					"or eventTrigger for a custom product");
 			}
 			profile.sources.push_back(std::move(source));
 		}

@@ -8,6 +8,8 @@
 
 namespace visionRuntime::camera {
 
+// Positive periods prefer native camera windows, with software timing on
+// Unsupported preparation. Zero periods remain response-driven software triggers.
 class TimedTriggerSource final : public IFrameSource {
 public:
 	[[nodiscard]] bool failureIsTerminal(
@@ -24,6 +26,12 @@ public:
 	TimedTriggerSource& operator=(TimedTriggerSource&&) = delete;
 
 	core::Result<void> start(FrameCallback callback) override;
+	// Idempotent window controls. End prevents new triggers; software responses
+	// already in flight still arrive and must drain before the next begin.
+	// Call these blocking controls outside frame callbacks.
+	core::Result<void> beginCapture();
+	core::Result<void> endCapture();
+	[[nodiscard]] bool usesCameraTiming() const noexcept;
 	void requestStop() noexcept override;
 	void wait() noexcept override;
 	[[nodiscard]] bool isRunning() const noexcept override;

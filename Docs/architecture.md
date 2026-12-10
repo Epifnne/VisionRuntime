@@ -62,6 +62,9 @@ Dependencies point toward shared data types and interfaces:
 - `core` depends on `common`, not visual algorithms, OpenCV, or vendor SDKs.
 - `vision` does not own threads or depend on inference SDKs.
 - Vendor objects stay inside camera adapters or backend plugins.
+  Camera adapter declarations live under `Runtime/include/camera/device`, with
+  implementations under `Runtime/src/camera/device`. The legacy MVS header path
+  forwards to the new declaration for source compatibility.
 - Pipelines do not depend on cameras; any `IFrameSource` can supply frames.
 - Executors do not select algorithms, and configuration does not process frames.
 - GUI layers depend on public APIs; the core never depends on GUI code.
@@ -69,6 +72,47 @@ Dependencies point toward shared data types and interfaces:
 Custom preprocessing, postprocessing, and OpenCV algorithms implement C++
 interfaces and compile with the application. The backend plugin ABI is a separate
 integration boundary, not a general-purpose DLL ABI for all extension types.
+
+### Camera acquisition modes
+
+| Mode | Trigger ownership | Frame source behavior |
+| --- | --- | --- |
+| Continuous | Camera free-run | Passive serialized frame delivery |
+| Timed | Native camera timing first; Runtime steady-clock fallback | Reusable capture windows; native frame watchdog or FIFO software-response accounting |
+| Software event | Product capture requests | One request at a time with explicit business identity |
+| Hardware input | PLC or other external signal | Passive serialized delivery; no software trigger commands |
+
+`TimedTriggerSource` probes native fixed-rate windows for positive periods through
+`ICameraDevice::startTimedAcquisition`. A device reporting `Unsupported` during
+preparation is retried in software-trigger mode; other errors are propagated.
+The default device implementation reports `Unsupported`, so adapters without
+native timing retain software triggering. MVS probes acquisition and frame-rate
+nodes, validates the requested rate against native limits, and uses camera
+acquisition start/stop commands without tearing down leased stream buffers
+between windows. Unsupported native rates also select software timing.
+
+Timed sources capture immediately by default. C++ callers can set
+`TimedTriggerSourceOptions::startPaused` to arm without exposures and use
+`beginCapture()`/`endCapture()` for repeated workpiece windows. These blocking
+controls belong outside frame callbacks; `requestStop()`/`wait()` still shut
+down the source permanently. Idle windows have no frame deadline. Software
+responses already outstanding at end are delivered and must drain before the
+next begin; their response deadlines remain active. Zero periods retain
+response-driven software triggering. Service profiles currently expose timing
+intervals and timeouts, not capture-window commands or `startPaused`.
+
+Hardware-input profiles use `mode:"hardwareTrigger"`, an input line and an edge;
+the factory creates the independent `HardwareTriggerSource`.
+`ContinuousCameraSource` exclusively selects camera free-run. Each public source
+has its own options and creation validation; both share an internal
+`CameraFrameReceiver` for serialized delivery, lifecycle and silence monitoring.
+Unsupported hardware-input combinations fail instead of falling back to
+free-run. Silence is permitted unless an explicit `noFrameTimeoutMilliseconds`
+watchdog is requested. Receiving images alone does not identify missing PLC
+pulses or establish workpiece correlation. Software timing is not hard real-time,
+and native timing does not guarantee frame delivery latency or sustainable
+throughput. Hardware timestamp capture is not currently implemented.
+See [source configuration](../Samples/README.md#sources-and-paths).
 
 ## Execution and Ownership
 

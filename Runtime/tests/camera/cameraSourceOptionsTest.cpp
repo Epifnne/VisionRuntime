@@ -42,6 +42,30 @@ TEST(CameraAcquisitionOptionsTest, ValidatesModeAndDeviceFrameRate) {
 	}.isValid()));
 }
 
+TEST(CameraAcquisitionOptionsTest, ValidatesHardwareTriggerLineAndEdge) {
+	using namespace visionRuntime::camera;
+	CameraAcquisitionOptions options{.mode = AcquisitionMode::HardwareTrigger};
+	EXPECT_FALSE(options.isValid());
+	options.hardwareTrigger = HardwareTriggerOptions{};
+	EXPECT_TRUE(options.isValid());
+	options.hardwareTrigger->line = "Line3";
+	options.hardwareTrigger->activation = "FallingEdge";
+	EXPECT_TRUE(options.isValid());
+	options.hardwareTrigger->line = "Software";
+	EXPECT_FALSE(options.isValid());
+	options.hardwareTrigger->line = "Line0";
+	options.hardwareTrigger->activation = "LevelHigh";
+	EXPECT_FALSE(options.isValid());
+	options.hardwareTrigger->activation = "RisingEdge";
+	options.frameRate = 25.0;
+	EXPECT_FALSE(options.isValid());
+	options.frameRate.reset();
+	options.mode = AcquisitionMode::Continuous;
+	EXPECT_FALSE(options.isValid());
+	options.mode = AcquisitionMode::SoftwareTrigger;
+	EXPECT_FALSE(options.isValid());
+}
+
 TEST(TimedTriggerSourceOptionsTest, ValidatesIntervalAndResponseTimeout) {
 	using namespace std::chrono_literals;
 	using visionRuntime::camera::TimedTriggerSourceOptions;

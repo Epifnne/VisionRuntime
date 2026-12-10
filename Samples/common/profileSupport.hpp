@@ -49,10 +49,17 @@ sourceConfig(const visionService::profile::SourceProfile& source) {
 			.loop = source.directory.loop}});
 	}
 	if (source.type != "camera" || source.camera.mode == "eventTrigger") {
-		return profileError<Config>("source requires a directory, continuous or timedTrigger camera");
+		return profileError<Config>(
+			"source requires a directory, continuous, timedTrigger or hardwareTrigger camera");
 	}
 	auto device = cameraOptions(source);
 	if (!device) { return core::Result<Config>::failure(device.status()); }
+	if (source.camera.mode == "hardwareTrigger") {
+		return core::Result<Config>::success(camera::HardwareCameraSourceConfig{
+			.device = std::move(device).value(),
+			.source = {.trigger = source.camera.hardwareTrigger,
+				.noFrameTimeout = source.camera.noFrameTimeout}});
+	}
 	if (source.camera.mode == "timedTrigger") {
 		return core::Result<Config>::success(camera::TimedCameraSourceConfig{
 			.device = std::move(device).value(),
