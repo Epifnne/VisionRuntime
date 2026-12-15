@@ -11,7 +11,7 @@
 #include "core/result.hpp"
 #include "endpoints/endpointRegistry.hpp"
 #include "profile/productProfile.hpp"
-#include "runtime/multiCameraSession.hpp"
+#include "runtime/streamSession.hpp"
 #include "session/sessionController.hpp"
 #include "vision/anomalyResult.hpp"
 

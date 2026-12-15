@@ -5,13 +5,13 @@
 
 namespace visionRuntime::pipeline {
 
-template<typename ResultType>
+template<typename ResultType, typename InputType = PipelinePacket>
 class IVisionPipeline {
 public:
 	virtual ~IVisionPipeline() = default;
 
 	[[nodiscard]] virtual core::Result<ResultType> run(
-		PipelinePacket packet) = 0;
+		InputType input) = 0;
 	virtual void finishBatch() noexcept {}
 };
 

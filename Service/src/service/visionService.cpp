@@ -230,9 +230,9 @@ core::Result<void> VisionService::loadProfileImpl(const std::filesystem::path& p
 		}
 		pendingSession_ = std::move(runtime).value();
 		session::SessionObservers observers;
-		observers.sourceFault = sourceFaultObserver;
+		observers.base.sourceFault = sourceFaultObserver;
 		if (applicationFactory_) {
-			observers.outcome = [this](auto kind, const auto& identity, auto taskId,
+			observers.base.outcome = [this](auto kind, const auto& identity, auto taskId,
 				const auto& status) {
 				metrics_.observeOutcome(kind, identity, taskId, status);
 			};
@@ -248,7 +248,7 @@ core::Result<void> VisionService::loadProfileImpl(const std::filesystem::path& p
 	}
 	streamBindings_ = assembled->streamBindings;
 
-	auto configured = sessionController_.configureSession(
+	auto configured = sessionController_.configure(
 		std::move(assembled->session), assembled->sourceCount);
 	if (!configured) {
 		return configured;

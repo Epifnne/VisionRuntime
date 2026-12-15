@@ -2,7 +2,7 @@
 #include "memory/cpuAllocator.hpp"
 #include "pipeline/iVisionPipeline.hpp"
 #include "pipeline/pipelinePacket.hpp"
-#include "runtime/multiCameraSession.hpp"
+#include "runtime/streamSession.hpp"
 #include "session/sessionController.hpp"
 
 #include <gtest/gtest.h>
@@ -91,7 +91,7 @@ public:
 };
 
 [[nodiscard]] std::unique_ptr<
-	visionRuntime::runtime::MultiCameraSession<SessionResult>>
+	visionRuntime::runtime::StreamSession<SessionResult>>
 makeSession(std::size_t sourceCount, std::size_t framesPerSource) {
 	std::vector<std::unique_ptr<visionRuntime::camera::IFrameSource>> sources;
 	for (std::size_t index = 0; index < sourceCount; ++index) {
@@ -103,10 +103,10 @@ makeSession(std::size_t sourceCount, std::size_t framesPerSource) {
 		.queueFullPolicy = visionRuntime::executor::QueueFullPolicy::Block,
 		.stageQueueCapacity = 4,
 	};
-	auto executor = std::make_unique<
+	auto executor = std::make_shared<
 		visionRuntime::executor::SerialPipelineExecutor<SessionResult>>(
 		std::move(pipeline), options);
-	return std::make_unique<visionRuntime::runtime::MultiCameraSession<
+	return std::make_unique<visionRuntime::runtime::StreamSession<
 		SessionResult>>(std::move(sources), std::move(executor));
 }
 

@@ -20,11 +20,11 @@
 
 namespace visionRuntime::executor {
 
-template<typename ResultType>
-class SerialPipelineExecutor final : public IPipelineExecutor<ResultType> {
+template<typename ResultType, typename InputType = pipeline::PipelinePacket>
+class SerialPipelineExecutor final : public IPipelineExecutor<ResultType, InputType> {
 public:
 	explicit SerialPipelineExecutor(
-		std::unique_ptr<pipeline::IVisionPipeline<ResultType>> pipeline,
+		std::unique_ptr<pipeline::IVisionPipeline<ResultType, InputType>> pipeline,
 		ExecutorOptions options = {})
 		: pipeline_(std::move(pipeline)),
 		  queueCapacity_(options.queueCapacity),
@@ -35,7 +35,7 @@ public:
 	}
 
 	SerialPipelineExecutor(
-		std::unique_ptr<pipeline::IVisionPipeline<ResultType>> pipeline,
+		std::unique_ptr<pipeline::IVisionPipeline<ResultType, InputType>> pipeline,
 		std::size_t queueCapacity)
 		: SerialPipelineExecutor(
 			std::move(pipeline), ExecutorOptions{queueCapacity}) {}
@@ -50,8 +50,9 @@ public:
 	SerialPipelineExecutor(SerialPipelineExecutor&&) = delete;
 	SerialPipelineExecutor& operator=(SerialPipelineExecutor&&) = delete;
 
-	[[nodiscard]] core::Result<TaskHandle<ResultType>> submit(
-		pipeline::PipelinePacket packet,
+	[[nodiscard]] core::Result<TaskHandle<ResultType>> submitScoped(
+		InputType input,
+		std::shared_ptr<ExecutionScope> scope,
 		CompletionCallback<ResultType> callback = {}) override {
 		std::unique_lock lock(queueMutex_);
 		if (!pipeline_) {
@@ -67,7 +68,11 @@ public:
 			return submitFailure(core::StatusCode::InvalidArgument,
 				"task timeout must be in [1, 86400000] milliseconds");
 		}
-		const auto deadline = taskDeadline(packet.identity(), taskTimeout_);
+		if (scope && scope->cancelRequested()) {
+			return submitFailure(core::StatusCode::Cancelled,
+				"execution scope was cancelled");
+		}
+		const auto deadline = taskDeadlineForInput(input, taskTimeout_);
 		if (!accepting_) {
 			return submitFailure(core::StatusCode::InvalidState,
 				"executor has stopped accepting tasks");
@@ -83,6 +88,10 @@ public:
 				return submitFailure(core::StatusCode::InvalidState,
 					"executor has stopped accepting tasks");
 			}
+			if (scope && scope->cancelRequested()) {
+				return submitFailure(core::StatusCode::Cancelled,
+					"execution scope was cancelled");
+			}
 		}
 		if (deadlineExceeded(deadline)) {
 			return submitFailure(core::StatusCode::DeadlineExceeded,
@@ -94,7 +103,8 @@ public:
 		}
 
 		const auto taskId = nextTaskId_.fetch_add(1);
-		Task task(taskId, std::move(packet), std::move(callback), deadline);
+		auto lease = scope ? scope->acquire() : ExecutionScope::Lease{};
+		Task task(taskId, std::move(input), std::move(callback), deadline, std::move(lease));
 		auto handle = task.handle();
 		taskQueue_.push_back(std::move(task));
 		queueReady_.notify_one();
@@ -132,7 +142,7 @@ public:
 	}
 
 private:
-	using Task = ExecutorTask<ResultType>;
+	using Task = ExecutorTask<ResultType, InputType>;
 
 	[[nodiscard]] static core::Result<TaskHandle<ResultType>> submitFailure(
 		core::StatusCode code,
@@ -172,7 +182,7 @@ private:
 					? core::Result<ResultType>::failure(core::Status::error(
 						core::StatusCode::DeadlineExceeded,
 						"task deadline expired before execution"))
-					: execute(std::move(task->packet()));
+					: execute(std::move(task->input()));
 				if (task->cancellationRequested()) {
 					result = cancelledResult("task was cancelled");
 				}
@@ -183,9 +193,9 @@ private:
 	}
 
 	[[nodiscard]] core::Result<ResultType> execute(
-		pipeline::PipelinePacket packet) noexcept {
+		InputType input) noexcept {
 		try {
-			return pipeline_->run(std::move(packet));
+			return pipeline_->run(std::move(input));
 		} catch (const std::exception& exception) {
 			return core::Result<ResultType>::failure(core::Status::error(
 				core::StatusCode::Internal,
@@ -221,7 +231,7 @@ private:
 		}
 	}
 
-	std::unique_ptr<pipeline::IVisionPipeline<ResultType>> pipeline_;
+	std::unique_ptr<pipeline::IVisionPipeline<ResultType, InputType>> pipeline_;
 	const std::size_t queueCapacity_;
 	const QueueFullPolicy queueFullPolicy_;
 	const std::optional<std::chrono::milliseconds> taskTimeout_;

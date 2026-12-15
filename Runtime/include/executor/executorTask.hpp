@@ -1,30 +1,34 @@
 #pragma once
 
 #include "core/result.hpp"
-#include "executor/taskHandle.hpp"
+#include "executor/executionScope.hpp"
 #include "executor/taskDeadline.hpp"
+#include "executor/taskHandle.hpp"
 #include "logs/logger.hpp"
 #include "pipeline/pipelinePacket.hpp"
 
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 #include <utility>
 
 namespace visionRuntime::executor {
 
-template<typename ResultType>
+template<typename ResultType, typename InputType = pipeline::PipelinePacket>
 class ExecutorTask {
 public:
 	ExecutorTask(
 		TaskId id,
-		pipeline::PipelinePacket packet,
+		InputType input,
 		CompletionCallback<ResultType> callback = {},
-		TaskDeadline deadline = {})
+		TaskDeadline deadline = {},
+		ExecutionScope::Lease scopeLease = {})
 		: id_(id),
-		  executionId_(packet.executionId()),
-		  packet_(std::move(packet)),
+		  executionId_(extractExecutionId(input)),
+		  input_(std::move(input)),
 		  callback_(std::move(callback)),
 		  deadline_(deadline),
+		  scopeLease_(std::move(scopeLease)),
 		  state_(std::make_shared<detail::TaskSharedState<ResultType>>()) {}
 
 	ExecutorTask(const ExecutorTask&) = delete;
@@ -37,12 +41,21 @@ public:
 	[[nodiscard]] bool expired() const noexcept {
 		return deadlineExceeded(deadline_);
 	}
-	[[nodiscard]] pipeline::PipelinePacket& packet() noexcept { return packet_; }
+	[[nodiscard]] InputType& input() noexcept { return input_; }
+	[[nodiscard]] const InputType& input() const noexcept { return input_; }
+	[[nodiscard]] InputType& packet() noexcept
+		requires std::is_same_v<InputType, pipeline::PipelinePacket> {
+		return input_;
+	}
+	[[nodiscard]] const InputType& packet() const noexcept
+		requires std::is_same_v<InputType, pipeline::PipelinePacket> {
+		return input_;
+	}
 	[[nodiscard]] TaskHandle<ResultType> handle() const {
 		return TaskHandle<ResultType>(id_, state_);
 	}
 	[[nodiscard]] bool cancellationRequested() const noexcept {
-		return state_->cancelRequested.load();
+		return state_->cancelRequested.load() || scopeLease_.cancelRequested();
 	}
 
 	void markRunning() noexcept {
@@ -74,14 +87,24 @@ public:
 				logs::error("task completion callback threw an exception");
 			}
 		}
+		scopeLease_.reset();
 	}
 
 private:
+	[[nodiscard]] static std::uint64_t extractExecutionId(const InputType& input) noexcept {
+		if constexpr (requires { input.executionId(); }) {
+			return input.executionId();
+		} else {
+			return 0;
+		}
+	}
+
 	TaskId id_;
 	std::uint64_t executionId_;
-	pipeline::PipelinePacket packet_;
+	InputType input_;
 	CompletionCallback<ResultType> callback_;
 	TaskDeadline deadline_;
+	ExecutionScope::Lease scopeLease_;
 	std::shared_ptr<detail::TaskSharedState<ResultType>> state_;
 };
 

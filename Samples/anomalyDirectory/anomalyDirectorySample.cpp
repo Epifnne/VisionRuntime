@@ -19,28 +19,30 @@ createSampleRuntime(RuntimeOptions options) {
 		return core::Result<Session>::failure(pipeline.status());
 	}
 	if (sources->size() > 1 || options.pipeline.maxBatchSize > 1) {
-		auto executor = runtime::RuntimeFactory::createBatchExecutor<vision::AnomalyResult>(
+		auto executor = runtime::VisionRuntime::createBatchExecutor<vision::AnomalyResult>(
 			std::make_unique<pipeline::Pipeline<vision::AnomalyResult>>(std::move(pipeline).value()),
 			options.deployment, {.maxBatchSize = options.pipeline.maxBatchSize,
 				.flushTimeout = options.pipeline.flushTimeout});
 		if (!executor) {
 			return core::Result<Session>::failure(executor.status());
 		}
-		runtime::MultiCameraExecutionOptions<vision::AnomalyResult> execution;
+		runtime::StreamSessionOptions<vision::AnomalyResult> execution;
 		execution.duration = options.duration;
 		execution.faultPolicy = options.faultPolicy;
-		return core::Result<Session>::success(visionService::session::adoptRuntime(
-			std::make_unique<runtime::MultiCameraSession<vision::AnomalyResult>>(
-				std::move(sources).value(), std::move(executor).value(), std::move(execution))));
+		auto session = runtime::VisionRuntime::createStreamSession<vision::AnomalyResult>(
+			std::move(sources).value(), std::move(executor).value(), std::move(execution));
+		if (!session) {
+			return core::Result<Session>::failure(session.status());
+		}
+		return core::Result<Session>::success(std::move(session).value());
 	}
-	auto runtime = runtime::RuntimeFactory::createRuntime<vision::AnomalyResult>(
+	auto runtime = runtime::VisionRuntime::createStreamSession<vision::AnomalyResult>(
 		std::move(sources->front()),
 		std::make_unique<pipeline::Pipeline<vision::AnomalyResult>>(std::move(pipeline).value()),
 		options.deployment, {.duration = options.duration, .faultPolicy = options.faultPolicy});
 	if (!runtime) {
 		return core::Result<Session>::failure(runtime.status());
 	}
-	return core::Result<Session>::success(
-		visionService::session::adoptRuntime(std::move(runtime).value()));
+	return core::Result<Session>::success(std::move(runtime).value());
 }
 } // namespace visionSample

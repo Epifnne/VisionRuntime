@@ -92,7 +92,7 @@ multi-config builds require `--config Release` and `ctest -C Release`.
 Link the opt-in `Vision::OpenCvCuda` interface target from the business algorithm
 library. It supplies headers and static libraries for `cudaarithm`, `cudaimgproc`,
 `cudafilters`, `cudawarping`, and `cudev`. Implement `IOpenCvAlgorithm<MyResult>`,
-then assemble it with `OpenCvPipelineBuilder` and `RuntimeFactory`, as this sample
+then assemble it with `OpenCvPipelineBuilder` and `VisionRuntime`, as this sample
 does. No change to the vendor model plugin ABI is needed.
 
 The sample reuses GPU buffers, selects the configured CUDA device on every worker

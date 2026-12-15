@@ -19,7 +19,7 @@ using namespace visionRuntime;
 using visionService::ProductApplication;
 using visionService::VisionService;
 using visionService::session::SessionLifecycle;
-using visionService::session::SessionObservers;
+using SessionObservers = visionRuntime::runtime::SessionObservers;
 using visionService::session::SessionSummary;
 
 core::Result<void> invalid(std::string message) {
@@ -217,7 +217,8 @@ public:
 	camera::ICameraDevice* cameraDevice(std::size_t index) const noexcept override {
 		return index == 0 ? &device_ : nullptr;
 	}
-	core::Result<void> addObservers(SessionObservers observers) override {
+	bool allowsDirectTrigger(std::size_t) const noexcept override { return true; }
+	core::Result<void> addSessionObservers(SessionObservers observers) override {
 		observers_ = std::move(observers);
 		if (probe_->startInBinding) {
 			auto started = work_->start();

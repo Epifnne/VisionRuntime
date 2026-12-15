@@ -1,6 +1,6 @@
 #include "serviceClient.hpp"
 #include "camera/fileSource.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/visionRuntime.hpp"
 #include "exports/exportContract.hpp"
 #include "profile/profileLoader.hpp"
 #ifdef VISION_BUSINESS_TEST_PROFILE
@@ -120,12 +120,12 @@ TEST(ServiceClientRuntimeTest, StructuredMetadataAndOfflineDescriptionsUseTheSam
 			auto source = camera::FileSource::create({
 				.directory = input.sources.front().directory.directory, .extensions = {".ppm"}});
 			if (!source) return core::Result<visionService::ProductApplication>::failure(source.status());
-			auto runtime = runtime::RuntimeFactory::createRuntime<vision::AnomalyResult>(
+			auto runtime = runtime::VisionRuntime::createStreamSession<vision::AnomalyResult>(
 				std::move(source).value(), std::make_unique<BusinessPipeline>(),
 				config::DeploymentConfig{.executor = {
 					.performancePolicy = config::PerformancePolicy::Serial}});
 			if (!runtime) return core::Result<visionService::ProductApplication>::failure(runtime.status());
-			application.session = visionService::session::adoptRuntime(std::move(runtime).value());
+			application.session = std::move(runtime).value();
 			return core::Result<visionService::ProductApplication>::success(std::move(application));
 		}));
 	ASSERT_TRUE(client.loadProfile(QString::fromStdString(path.string())));
@@ -215,12 +215,12 @@ TEST(ServiceClientRuntimeTest, ParameterTypesReadFailuresAndReloadNotificationsA
 		auto source = camera::FileSource::create({
 			.directory = profile.sources.front().directory.directory, .extensions = {".ppm"}});
 		if (!source) return core::Result<Session>::failure(source.status());
-		auto runtime = runtime::RuntimeFactory::createRuntime<vision::AnomalyResult>(
+		auto runtime = runtime::VisionRuntime::createStreamSession<vision::AnomalyResult>(
 			std::move(source).value(), std::make_unique<BusinessPipeline>(),
 			config::DeploymentConfig{.executor = {
 				.performancePolicy = config::PerformancePolicy::Serial}});
 		if (!runtime) return core::Result<Session>::failure(runtime.status());
-		return core::Result<Session>::success(visionService::session::adoptRuntime(std::move(runtime).value()));
+		return core::Result<Session>::success(std::move(runtime).value());
 	});
 	const auto profile = QString::fromStdString(path.string());
 	ASSERT_TRUE(client.loadProfile(profile));
@@ -311,9 +311,9 @@ TEST(ServiceClientRuntimeTest, RecoveryRetainsBusinessCallbacksAndReconnectsGuiO
 		if (!source) {
 			return core::Result<Session>::failure(source.status());
 		}
-		executor::FrameExecutionOptions<vision::AnomalyResult> execution;
+		runtime::StreamSessionOptions<vision::AnomalyResult> execution;
 		execution.completionCallback = [&](auto, const auto&) { ++business; };
-		auto runtime = runtime::RuntimeFactory::createRuntime<vision::AnomalyResult>(
+		auto runtime = runtime::VisionRuntime::createStreamSession<vision::AnomalyResult>(
 			std::move(source).value(), std::make_unique<BusinessPipeline>(),
 			config::DeploymentConfig{.executor = {
 				.performancePolicy = config::PerformancePolicy::Serial}}, std::move(execution));
@@ -327,8 +327,7 @@ TEST(ServiceClientRuntimeTest, RecoveryRetainsBusinessCallbacksAndReconnectsGuiO
 		if (!observed) {
 			return core::Result<Session>::failure(observed.status());
 		}
-		return core::Result<Session>::success(
-			visionService::session::adoptRuntime(std::move(runtime).value()));
+		return core::Result<Session>::success(std::move(runtime).value());
 	});
 	QObject::connect(&client, &visionShell::ServiceClient::frameReceived,
 		&client, [&](auto id, const QImage& image) {

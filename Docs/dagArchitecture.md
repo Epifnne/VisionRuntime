@@ -11,7 +11,7 @@ The graph module provides typed topology construction and executable graphs:
 | `GraphExecutionContext` | Read-only packet access and cooperative stop query during an invocation |
 | `NodeOutcome<T>` | Terminal state, status and optional typed value for finalizers |
 | `GraphExecutor<T>` | Bounded admission, node scheduling, per-image state and ordered delivery |
-| `RuntimeFactory` | Explicit `createGraphExecutor` and `createGraphRuntime` C++ entry points |
+| `VisionRuntime` | Explicit `createGraphExecutor` and `createGraphStreamSession` C++ entry points |
 
 Headers are in [graph](../Runtime/include/graph); non-template validation is in
 [graphBuilder.cpp](../Runtime/src/graph/graphBuilder.cpp).

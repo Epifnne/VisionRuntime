@@ -4,36 +4,36 @@
 
 ### Changed
 
-- Prefer probed native camera timing in `TimedTriggerSource`, falling back to
-  software timing only when preparation reports Unsupported.
-- Add reusable begin/end capture windows and an opt-in initially paused state;
-  MVS keeps exposures stopped between windows while retaining stream buffers.
-- Schedule software-fallback trigger intervals on a fixed steady-clock time grid,
-  independently of frame arrival and callback completion.
-- Track software responses in FIFO order and native frame-arrival deadlines;
-  stop on trigger failure, device error or response timeout.
-- Preserve unpaced response-driven triggering for zero intervals; skip elapsed
-  slots after SDK/scheduler delays rather than sending catch-up bursts.
-- Report scheduling-thread creation and execution failures explicitly.
-- Document native-first timing, C++ capture-window controls, software-response
-  draining, Service profile boundaries and software/hardware timing limitations.
-- Add PLC hardware-input acquisition with configurable `Line0`-`Line3` and
-  rising/falling edges, using passive frame delivery without software triggers.
-- Separate `HardwareTriggerSource` and its options from free-running
-  `ContinuousCameraSource`; share only the internal frame receiver.
-- Expose hardware-trigger profiles in Service, sample source assembly and
-  Designer; permit silence by default and retain the opt-in silence watchdog.
-- Move MVS adapter declarations and implementations into `camera/device`, retain
-  the legacy public include as a forwarding header, and update CMake source
-  lists, device capability metadata and dependent includes.
-- Extend the MVS capture smoke tool with receive-only hardware-trigger mode.
+- Redesign Runtime into four layers: `pipeline`/`graph`, `executor`,
+  `runtime::VisionRuntime` and `runtime::ISession`.
+- Add `executor::ExecutionScope`, generalized `IPipelineExecutor<Output, Input>`
+  / `IVisionPipeline<Output, Input>`, `ExecutorRegistry` and the intra-frame
+  multi-executor `NodeGroupExecutor`.
+- Add strongly typed `NodeGroup`-based `PartPipelineSpec` / `PartPipelineBuilder`
+  with `DetectionContribution` and `PartFrameResult`.
+- Add `VisionRuntime`, a long-lived host that creates executors and sessions and
+  keeps warm executors alive across sessions.
+- Add `ISession` with `StreamSession<T>` and `InspectionSession`. Inspection
+  grouping is delegated to `IAggregator`: `SimpleViewAggregator`,
+  `HierarchicalPartAggregator` and an optional two-phase cross-frame joint
+  compute hook.
+- Migrate Service (`SessionController`, `SessionAssembler`, `VisionService`),
+  Shell tests and all Samples to `ISession`; Service keeps only a typed anomaly
+  observer helper, `attachObservers`.
+- Rename `InspectionContext::slots` to `slotRecords` so Runtime headers compile
+  in translation units that include Qt.
+- Retain the event-inspection coordinator design: one coordinator thread,
+  bounded MPSC input, reserved completion capacity, absolute deadlines and a
+  bounded delivery outbox.
+
+### Removed
+
+- `RuntimeSession`, `MultiCameraSession`, `EventInspectionSession`,
+  `PartInspectionSession`, `RuntimeFactory`, `FrameExecutor` and the
+  `adopt*` Service adapters.
 
 ### Tests
 
-- Cover native timing selection, unsupported-only fallback, reusable idle
-  windows, software-response draining, native faults and frame deadlines.
-- Add connected-camera timed-window smoke validation with measured frame rate.
-- Cover fixed trigger spacing with delayed responses, blocked callbacks,
-  multiple outstanding responses, timeout and stop interruption.
-- Cover hardware mode configuration, passive image delivery, idle waiting,
-  unsupported capabilities, device-start failure and profile validation.
+- Cover executor scopes, node-group execution, aggregators, joint compute and
+  session lifecycle in Runtime tests.
+- Migrate Service, Shell and Sample tests to the new session API.

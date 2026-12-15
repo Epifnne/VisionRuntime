@@ -2,8 +2,8 @@
 #include "executor/parallelPipelineExecutor.hpp"
 #include "executor/serialPipelineExecutor.hpp"
 #include "memory/cpuAllocator.hpp"
-#include "runtime/multiCameraSession.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/streamSession.hpp"
+#include "runtime/visionRuntime.hpp"
 #include "benchmark/latencyWindow.hpp"
 
 #include <gtest/gtest.h>
@@ -232,9 +232,9 @@ TEST(ReleaseContractTest, EveryExecutorRejectsAlreadyExpiredFrames) {
 		deployment.executor.performancePolicy = mode == 0
 			? config::PerformancePolicy::Serial : config::PerformancePolicy::PipelineParallel;
 		auto created = mode == 2
-			? runtime::RuntimeFactory::createBatchExecutor<int>(
+			? runtime::VisionRuntime::createBatchExecutor<int>(
 				std::make_unique<ContractPipeline>(), deployment, {})
-			: runtime::RuntimeFactory::createExecutor<int>(
+			: runtime::VisionRuntime::createExecutor<int>(
 				std::make_unique<ContractPipeline>(), deployment);
 		ASSERT_TRUE(created);
 		auto submitted = created.value()->submit(packet(42,
@@ -286,7 +286,7 @@ TEST(ReleaseContractTest, BlockSubmissionHonorsDeadlineWithoutDiscardingAccepted
 TEST(ReleaseContractTest, RejectsInvalidTimeoutInFactoryAndDirectExecutor) {
 	config::DeploymentConfig deployment;
 	deployment.executor.taskTimeout = std::chrono::milliseconds(-1);
-	EXPECT_FALSE(runtime::RuntimeFactory::createExecutor<int>(
+	EXPECT_FALSE(runtime::VisionRuntime::createExecutor<int>(
 		std::make_unique<ContractPipeline>(), deployment));
 	executor::ExecutorOptions options;
 	options.taskTimeout = std::chrono::milliseconds(0);
@@ -298,7 +298,7 @@ TEST(ReleaseContractTest, RejectsInvalidTimeoutInFactoryAndDirectExecutor) {
 
 TEST(ReleaseContractTest, RejectsBatchOutputCountMismatch) {
 	config::DeploymentConfig deployment;
-	auto created = runtime::RuntimeFactory::createBatchExecutor<int>(
+	auto created = runtime::VisionRuntime::createBatchExecutor<int>(
 		std::make_unique<ContractPipeline>(false, true), deployment, {});
 	ASSERT_TRUE(created);
 	auto submitted = created.value()->submit(packet());
@@ -314,7 +314,7 @@ TEST(ReleaseContractTest, ReportsAcquisitionGapsSeparatelyFromQueueDropsAndCorre
 	sources.push_back(std::make_unique<ScriptedSource>(std::vector<std::uint64_t>{10, 13, 14}));
 	executor::ExecutorOptions executorOptions;
 	executorOptions.queueFullPolicy = executor::QueueFullPolicy::Block;
-	runtime::MultiCameraExecutionOptions<int> options;
+	runtime::StreamSessionOptions<int> options;
 	std::vector<std::uint64_t> sequences;
 	std::mutex mutex;
 	options.resultObserver = [&mutex, &sequences](auto outcome, const auto& identity,
@@ -333,7 +333,7 @@ TEST(ReleaseContractTest, ReportsAcquisitionGapsSeparatelyFromQueueDropsAndCorre
 		EXPECT_EQ(fault.previousSequence, 10U);
 		EXPECT_EQ(fault.currentSequence, 13U);
 	};
-	runtime::MultiCameraSession<int> session(std::move(sources),
+	runtime::StreamSession<int> session(std::move(sources),
 		std::make_unique<executor::SerialPipelineExecutor<int>>(
 			std::make_unique<ContractPipeline>(), executorOptions), options);
 	ASSERT_TRUE(session.start());
@@ -348,13 +348,13 @@ TEST(ReleaseContractTest, ReportsAcquisitionGapsSeparatelyFromQueueDropsAndCorre
 TEST(ReleaseContractTest, TerminalSourceFailureStopsSessionEvenWithContinuePolicy) {
 	std::vector<std::unique_ptr<camera::IFrameSource>> sources;
 	sources.push_back(std::make_unique<ScriptedSource>(std::vector<std::uint64_t>{}, true));
-	runtime::MultiCameraExecutionOptions<int> options;
+	runtime::StreamSessionOptions<int> options;
 	bool terminalReported = false;
 	options.sourceFaultObserver = [&terminalReported](const auto& fault) {
 		terminalReported = fault.terminal;
 		EXPECT_EQ(fault.sourceId, 0U);
 	};
-	runtime::MultiCameraSession<int> session(std::move(sources),
+	runtime::StreamSession<int> session(std::move(sources),
 		std::make_unique<executor::SerialPipelineExecutor<int>>(
 			std::make_unique<ContractPipeline>()), options);
 	ASSERT_TRUE(session.start());
@@ -368,13 +368,13 @@ TEST(ReleaseContractTest, TerminalSourceFailureStopsSessionEvenWithContinuePolic
 TEST(ReleaseContractTest, ContinuePolicyReportsEveryFailedResult) {
 	std::vector<std::unique_ptr<camera::IFrameSource>> sources;
 	sources.push_back(std::make_unique<ScriptedSource>(std::vector<std::uint64_t>{1, 2, 3}));
-	runtime::MultiCameraExecutionOptions<int> options;
+	runtime::StreamSessionOptions<int> options;
 	std::size_t errors = 0;
 	options.resultObserver = [&errors](auto, const auto&, auto, const auto& result) {
 		EXPECT_FALSE(result);
 		++errors;
 	};
-	runtime::MultiCameraSession<int> session(std::move(sources),
+	runtime::StreamSession<int> session(std::move(sources),
 		std::make_unique<executor::SerialPipelineExecutor<int>>(
 			std::make_unique<ContractPipeline>(true)), options);
 	ASSERT_TRUE(session.start());
@@ -395,7 +395,7 @@ TEST(ReleaseContractTest, DropPolicyReportsTheRejectedFrameIdentity) {
 	executorOptions.queueFullPolicy = executor::QueueFullPolicy::Drop;
 	std::promise<void> dropped;
 	auto future = dropped.get_future();
-	runtime::MultiCameraExecutionOptions<int> options;
+	runtime::StreamSessionOptions<int> options;
 	options.resultObserver = [&dropped](auto outcome, const auto& identity,
 		auto taskId, const auto& result) {
 		if (outcome == executor::FrameOutcome::Dropped) {
@@ -407,7 +407,7 @@ TEST(ReleaseContractTest, DropPolicyReportsTheRejectedFrameIdentity) {
 			dropped.set_value();
 		}
 	};
-	runtime::MultiCameraSession<int> session(std::move(sources),
+	runtime::StreamSession<int> session(std::move(sources),
 		std::make_unique<executor::SerialPipelineExecutor<int>>(
 			std::move(pipeline), executorOptions), options);
 	ASSERT_TRUE(session.start());
@@ -449,9 +449,9 @@ TEST(ReleaseContractTest, StopPolicyStopsTheSourceWhenInferenceFails) {
 	auto* raw = source.get();
 	std::vector<std::unique_ptr<camera::IFrameSource>> sources;
 	sources.push_back(std::move(source));
-	runtime::MultiCameraExecutionOptions<int> options;
+	runtime::StreamSessionOptions<int> options;
 	options.faultPolicy = executor::FaultPolicy::StopSession;
-	runtime::MultiCameraSession<int> session(std::move(sources),
+	runtime::StreamSession<int> session(std::move(sources),
 		std::make_unique<executor::SerialPipelineExecutor<int>>(
 			std::make_unique<ContractPipeline>(true)), options);
 	ASSERT_TRUE(session.start());
@@ -474,13 +474,13 @@ TEST(ReleaseContractTest, GracefulStopDrainsTheInFlightSourceCallback) {
 	executorOptions.queueFullPolicy = executor::QueueFullPolicy::Block;
 	std::promise<void> thirdFrame;
 	auto ready = thirdFrame.get_future();
-	runtime::MultiCameraExecutionOptions<int> options;
+	runtime::StreamSessionOptions<int> options;
 	options.frameObserver = [&thirdFrame](auto, const auto& frame) {
 		if (frame.metadata().sequenceNumber == 3) {
 			thirdFrame.set_value();
 		}
 	};
-	runtime::MultiCameraSession<int> session(std::move(sources),
+	runtime::StreamSession<int> session(std::move(sources),
 		std::make_unique<executor::SerialPipelineExecutor<int>>(
 			std::move(pipeline), executorOptions), options);
 	ASSERT_TRUE(session.start());

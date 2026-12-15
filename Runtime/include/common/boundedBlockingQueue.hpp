@@ -105,7 +105,7 @@ public:
 		return slots_.size();
 	}
 
-private:
+	// Single-producer nonblocking entry; a rejected push preserves value.
 	[[nodiscard]] bool tryPush(T&& value) {
 		if (closed_.load(std::memory_order_acquire) || slots_.empty()) {
 			return false;
@@ -122,6 +122,7 @@ private:
 		return true;
 	}
 
+private:
 	[[nodiscard]] std::optional<T> tryPop() {
 		const auto head = head_.value.load(std::memory_order_relaxed);
 		const auto tail = tail_.value.load(std::memory_order_acquire);

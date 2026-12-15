@@ -3,7 +3,7 @@
 
 #include "camera/fileSource.hpp"
 #include "pipeline/openCvPipelineBuilder.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/visionRuntime.hpp"
 #include "../common/profileSupport.hpp"
 #ifdef VISION_MEASUREMENT_CUDA
 #include "cudaThresholdAlgorithm.hpp"
@@ -164,7 +164,7 @@ core::Result<visionService::ProductApplication> createApplication(
 	if (!pipeline) {
 		return core::Result<Application>::failure(pipeline.status());
 	}
-	executor::FrameExecutionOptions<Measurement> execution;
+	runtime::StreamSessionOptions<Measurement> execution;
 	execution.faultPolicy = profile.pipeline.faultPolicy == "stopSession"
 		? executor::FaultPolicy::StopSession : executor::FaultPolicy::ReportAndContinue;
 	execution.resultObserver = [state = state.value()](
@@ -176,15 +176,14 @@ core::Result<visionService::ProductApplication> createApplication(
 		}
 	};
 	auto deployment = visionSample::deploymentOptions(profile);
-	auto runtime = runtime::RuntimeFactory::createRuntime<Measurement>(
+	auto runtime = runtime::VisionRuntime::createStreamSession<Measurement>(
 		std::move(source).value(),
 		std::make_unique<pipeline::OpenCvPipeline<Measurement>>(std::move(pipeline).value()),
 		deployment, std::move(execution));
 	if (!runtime) {
 		return core::Result<Application>::failure(runtime.status());
 	}
-	application.session = visionService::session::adoptProductRuntime<Measurement>(
-		std::move(runtime).value());
+	application.session = std::move(runtime).value();
 	return core::Result<Application>::success(std::move(application));
 }
 

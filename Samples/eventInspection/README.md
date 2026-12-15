@@ -58,20 +58,26 @@ to use the colocated profile.
 ## Framework API and identities
 
 1. Create one `camera::EventTriggerSource` per physical `ICameraDevice`.
-2. Configure `runtime::EventInspectionSession::addRoute<T>()` for each view.
-   The view ID identifies its camera/pipeline route.
-3. On a business event, call `beginInspection(workpieceId, requiredViews, timeout)`.
+2. Create a `runtime::VisionRuntime` and an aggregator
+   (`runtime::SimpleViewAggregator` here), then
+   `VisionRuntime::createInspectionSession(aggregator)`. Configure
+   `InspectionSession::addCameraRoute<runtime::ViewDecision>()` for each
+   camera with an executor from `VisionRuntime::createSerialExecutor`.
+   The camera ID identifies its source/pipeline route.
+3. On a business event, call `beginInspection(workpieceId, requiredSlots, timeout)`,
+   where each `CaptureSlot` is `{cameraId, frameIndex}`.
    Runtime assigns an inspection ID.
-4. Business code schedules its own delays. When a view is due, call
-   `requestCapture(inspectionId, viewId, optionalCaptureDeadline)`.
+4. Business code schedules its own delays. When a slot is due, call
+   `requestCapture(inspectionId, slot, optionalCaptureDeadline)`.
    Runtime assigns a capture ID and enqueues the request without waiting for a
    camera or inference result. The optional absolute deadline bounds queueing
    plus camera response, and is capped by the whole-inspection deadline.
 5. Observe the immutable `InspectionResult`. It contains all required views and
    their identities/statuses. Completion is per inspection, not per frame count.
 
-`FrameMetadata::capture` carries `workpieceId`, `inspectionId`, `captureId`, and
-`viewId` through `PipelinePacket::identity()`, including after frame release.
+`FrameMetadata::capture` carries `workpieceId`, `inspectionId`, `captureId`,
+`viewId`, and `frameIndex` through `PipelinePacket::identity()`, including after
+frame release. Single-frame routes always use frame index zero.
 Camera sequence/hardware timestamps and the executor's `executionId` retain their
 existing meanings; no identity is guessed from sequence numbers or arrival time.
 IDs are process-local, not durable PLC transaction IDs.
@@ -79,17 +85,116 @@ IDs are process-local, not durable PLC transaction IDs.
 ## Different pipeline result types
 
 The top pipeline returns `Brightness`; the side pipeline returns `Edges`.
-Both use real OpenCV operations. `addRoute<T>()` keeps each concrete result type
-and accepts:
-
-- the original `IVisionPipeline<T>` (including model or OpenCV pipelines);
-- an explicit `T -> Result<ViewDecision>` mapping for aggregation;
-- an optional typed observer for the original result and frame identity.
+Both use real OpenCV operations. `SimpleViewAggregator` consumes
+`runtime::ViewDecision` payloads, so the sample wraps each typed pipeline in a
+small `IVisionPipeline<ViewDecision>` adapter (`DecisionPipeline<T>`) that
+maps the concrete result to a decision and publishes the original typed result
+and frame identity to its own observer.
 
 Only `OK/NG` is normalized. A failed pipeline/adapter is a **FAULT**, not NG or OK.
 Each route has an independent serial executor, so a slow model does not block
 other camera routes. Do not share an unprotected mutable pipeline between routes.
 This is fixed camera/view routing, not a general DAG scheduler.
+
+## Typed part inspection (opt-in)
+
+The existing sample uses `SimpleViewAggregator`. Products needing
+multi-camera, multi-frame semantics use
+[`runtime::HierarchicalPartAggregator`](../../Runtime/include/runtime/aggregator.hpp)
+with the same `InspectionSession` (exported by `<runtime>` / `<visionruntime>`),
+and build their per-part pipelines with
+[`pipeline::PartPipelineBuilder`](../../Runtime/include/pipeline/partPipeline.hpp).
+
+`HierarchicalPartAggregator<PartId, ItemId, Observation, ItemValue, PartValue,
+WorkpieceValue>` runs on the same coordinator, not another Runtime worker pool:
+
+1. `create(definitions, reducers, observer, jointHooks)` fixes unique part IDs,
+   required `{cameraId, frameIndex}` slots, and required detection-item IDs.
+   All declared slots and items are required for every inspection. IDs can be
+   product enums; there are no built-in parts, defects, camera counts or frame
+   counts.
+2. `PartPipelineBuilder<ItemId, Observation>` composes strongly typed
+   `NodeGroup`s (each bound to a named executor from the `ExecutorRegistry`)
+   into an immutable `PartPipelineSpec`. Groups run through
+   `NodeGroupExecutor`, so one frame can use several executors. The pipeline
+   yields a `PartFrameResult` of `DetectionContribution`s. Never share
+   mutable vendor handles between groups unless the vendor supports it.
+3. `addCameraRoute(cameraId, source, executor)` binds a physical source to
+   its part's executor. Several cameras can use one part; cameras do not
+   own workers.
+4. `beginInspection(workpieceId, requiredSlots, timeout)` admits the declared
+   slot set.
+   Schedule `requestCapture(inspectionId, slot, deadline)` for
+   every slot. Slot closure is explicit in the definition, never inferred from
+   an empty queue. Duplicate or unplanned slots are rejected.
+   Optional `JointHooks` run a two-phase cross-frame joint computation after
+   all slots are ready.
+5. Each frame returns one `DetectionContribution` per required item, each
+   containing `Result<Observation>`. The coordinator validates identities,
+   stores each source separately, and reduces observations -> item -> part ->
+   workpiece. A missing, failed, duplicate or unimplemented contribution cannot
+   become OK through a successful value from another frame.
+
+Reducers receive typed, immutable spans. Framework execution errors propagate
+without calling a success-only reducer for the failed aggregate. Successful but
+uncertain observations, such as a product `Review` enum, remain typed values:
+the business reducers and final decision mapper determine their meaning.
+Reducer exceptions become logged `Internal` failures. Reducers run on the
+coordinator, must not block or perform I/O, and cannot synchronously call Session
+commands; such self-waits return `InvalidState`.
+
+The typed `WorkpieceResult` retains all per-item observations, part results,
+workpiece value and legacy execution identities/statuses. Observation and reduced
+values must be copyable and own retained data. The final typed observer runs on
+delivery, after reduction. See the executable
+[dual-camera/multi-frame fixture](../../Runtime/tests/runtime/eventInspectionTest.cpp).
+Dynamic capture windows, joint-image algorithms, shared executors across parts,
+profile-driven algorithm selection and real A77 migration are not implemented.
+
+## Coordination, capacity and callback contract
+
+Each Session owns one coordinator thread and a separate delivery thread.
+`beginInspection()` and `requestCapture()` wait for coordinator answers, not
+merely successful enqueue. Capture success still means the Source accepted the
+request, not that inference accepted or completed it. Command queueing consumes
+the original absolute deadline budget. `EventTriggerSource::request()` only
+enqueues; it neither invokes nor waits for callbacks synchronously.
+
+For `N = maxInspectionsInFlight`, `R = sourceCount()`, and maximum required slots
+`S` (`R` by default, or the typed adapter's declared slot count):
+
+- At most `C = max(16, N)` queued/processing commands, each with at most `S` slots.
+- At most `M = N * S` capture reservations, each allowing one capture or
+  completion event at a time; terminal source faults reserve another `R` events.
+  The MPSC input capacity is exactly `C + M + R`.
+- At most `N + 2*M + R` outstanding delivery notices: one final result per
+  admitted inspection, up to two notices per capture (frame/fault and outcome),
+  and one terminal fault per source. This also bounds the outbox. The SPSC
+  handoff has `N` slots; moving a notice between buffers creates no new credit.
+- An inspection credit returns only after its final observer returns or throws.
+  A capture credit returns only after its terminal notice returns or throws,
+  even after aggregate timeout. New captures can return `QueueFull` while late
+  tasks drain; the unrequested slot can be retried before its deadline.
+
+Queue/outbox capacity and observed high-water marks are published in
+`currentSummary()`, together with the applied stop mode. These are bounded object
+counts, not a universal byte limit: product result payloads, configured frame
+sizes, algorithm memory and vendor buffers need their own budgets.
+
+The coordinator never blocks on a full delivery queue. Final and `addSessionObservers()`
+callbacks are serialized on delivery, and may synchronously begin/request or
+request stop. New admission can return `QueueFull` even with zero active
+inspections while results are awaiting delivery. Do not retry in a tight loop
+inside an observer while holding its own admission credit. The optional typed
+observer passed to `addCameraRoute<T>()` still runs with the pipeline and is raw
+telemetry, not an authoritative release decision.
+
+`requestStop()` records monotonic intent and independently wakes the coordinator.
+Sources receive nonblocking stop requests without waiting for `wait()`.
+External `wait()` joins sources and executors while coordination continues,
+then joins coordinator and delivery after draining. Never call `wait()` or
+destroy the Session from a pipeline callback, reducer or observer. Blocked vendor
+calls or business callbacks cannot be forcibly terminated.
 
 ## Conservative completion and recovery
 
@@ -123,7 +228,7 @@ This is fixed camera/view routing, not a general DAG scheduler.
   completion/terminal acquisition failure request it. Graceful stop drains
   accepted execution; Immediate additionally requests executor cancellation.
   Both stop modes fault unfinished inspections and stop acquisition.
-- `addObservers()` adds frame, neutral per-view outcome and source-fault
+- `addSessionObservers()` adds frame, neutral per-view outcome and source-fault
   observers without replacing typed business callbacks. Register before start.
   `currentSummary()` exposes frame counts and separate started/in-flight/
   completed/OK/NG/FAULT workpiece counts. A successfully executed NG is a
@@ -145,7 +250,7 @@ Export `workpiece.result`, not an individual view's latest raw state, as the
 authoritative UI/PLC result.
 
 `BusinessSession` implements `IInspectionSession`, owns the sensor scheduler and
-the Runtime adapter returned by `adoptEventInspectionSession()`, and forwards
+a `runtime::InspectionSession`, and forwards
 lifecycle, statistics, observers and camera-device access. `isRunning()` remains
 true while waiting for an external event; event sources do not pretend to be
 continuous `IFrameSource`s. Service's `session.start/stop/recover`, image streams,

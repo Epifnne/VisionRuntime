@@ -122,8 +122,8 @@ but is unnecessary during the normal build/design workflow.
    The normal CLI/Shell build now depends on manifest generation. Changes to
    declarations or the profile regenerate it, and generation errors fail the
    build instead of publishing a stale interface.
-4. Use `adoptProductRuntime<MyResult>()` to adopt a standard single- or
-   multi-camera Runtime session without converting `MyResult` to `AnomalyResult`.
+4. Use `VisionRuntime::createStreamSession` with `StreamSessionOptions<MyResult>`
+   to create a standard single- or multi-camera session without converting `MyResult` to `AnomalyResult`.
 5. Give the profile a matching `runtimeProduct`. A model-free custom product
    may omit `model`; the generic anomaly host still requires it.
 

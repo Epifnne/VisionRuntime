@@ -2,7 +2,7 @@
  * @file sessionController.hpp
  * @brief Session lifecycle state machine for visionService.
  *
- * Owns the control-thread contract of runtime::MultiCameraSession: start()
+ * Owns the control-thread contract of runtime::ISession: start()
  * spawns the dedicated control thread, and only that thread ever calls
  * wait(). Command invocation must therefore never join the session
  * synchronously; stop is always request-stop plus asynchronous completion.
@@ -11,7 +11,6 @@
 #pragma once
 
 #include "core/result.hpp"
-#include "runtime/multiCameraSession.hpp"
 #include "session/inspectionSession.hpp"
 #include "vision/anomalyResult.hpp"
 
@@ -73,8 +72,6 @@ struct SessionCounters {
 
 class SessionController {
 public:
-	using AnomalySession = runtime::MultiCameraSession<SessionResult>;
-
 	SessionController() = default;
 	~SessionController();
 
@@ -94,9 +91,6 @@ public:
 	 * finished and replaces it. The adopted session must not be started yet.
 	 */
 	[[nodiscard]] core::Result<void> configure(
-		std::unique_ptr<AnomalySession> session,
-		std::size_t sourceCount);
-	[[nodiscard]] core::Result<void> configureSession(
 		std::unique_ptr<IInspectionSession> session, std::size_t sourceCount);
 	void releaseSession() noexcept;
 
@@ -118,7 +112,7 @@ public:
 
 	[[nodiscard]] SessionCounters counters() const;
 	/// Live counters while a run is in flight (read from the running session;
-	/// thread-safe on MultiCameraSession). Returns nullopt when idle, so the
+	/// thread-safe on runtime::ISession). Returns nullopt when idle, so the
 	/// final summary after wait() keeps flowing through counters().
 	[[nodiscard]] std::optional<SessionCounters> liveCounters() const;
 	[[nodiscard]] std::size_t sourceCount() const noexcept;

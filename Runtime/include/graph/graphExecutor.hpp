@@ -67,9 +67,14 @@ public:
 	GraphExecutor(const GraphExecutor&) = delete;
 	GraphExecutor& operator=(const GraphExecutor&) = delete;
 
-	[[nodiscard]] core::Result<executor::TaskHandle<ResultType>> submit(
+	[[nodiscard]] core::Result<executor::TaskHandle<ResultType>> submitScoped(
 		pipeline::PipelinePacket packet,
+		std::shared_ptr<executor::ExecutionScope> scope,
 		executor::CompletionCallback<ResultType> callback = {}) override {
+		if (scope && scope->cancelRequested()) {
+			return failure<executor::TaskHandle<ResultType>>(core::StatusCode::Cancelled,
+				"execution scope was cancelled");
+		}
 		const auto deadline = executor::taskDeadline(packet.identity(), options_.taskTimeout);
 		std::unique_lock lock(mutex_);
 		if (!accepting_) {
@@ -91,6 +96,10 @@ public:
 				return failure<executor::TaskHandle<ResultType>>(core::StatusCode::InvalidState,
 					"graph executor has stopped accepting tasks");
 			}
+			if (scope && scope->cancelRequested()) {
+				return failure<executor::TaskHandle<ResultType>>(core::StatusCode::Cancelled,
+					"execution scope was cancelled");
+			}
 		}
 		if (executor::deadlineExceeded(deadline)) {
 			return failure<executor::TaskHandle<ResultType>>(core::StatusCode::DeadlineExceeded,
@@ -101,8 +110,9 @@ public:
 				"graph maxInFlight reached its capacity");
 		}
 		try {
+			auto lease = scope ? scope->acquire() : executor::ExecutionScope::Lease{};
 			auto run = std::make_shared<Run>(Task(nextId_, std::move(packet),
-				std::move(callback), deadline), definition_.nodes().size());
+				std::move(callback), deadline, std::move(lease)), definition_.nodes().size());
 			for (std::size_t i = 0; i < run->nodes.size(); ++i) {
 				run->nodes[i].remainingConsumers = definition_.nodes()[i].successors.size();
 			}
@@ -310,6 +320,9 @@ private:
 				}
 				workReady_.wait(lock);
 				work = takeWork();
+			}
+			if (!runs_.empty() && runs_.front()->finished == runs_.front()->nodes.size()) {
+				completionReady_.notify_one();
 			}
 			lock.unlock();
 			const auto begin = Clock::now();

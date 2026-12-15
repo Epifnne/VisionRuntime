@@ -1,7 +1,8 @@
 #pragma once
 
-#include "runtime/eventInspectionSession.hpp"
-#include "runtime/multiCameraSession.hpp"
+#include "runtime/aggregator.hpp"
+#include "runtime/iSession.hpp"
+#include "runtime/inspectionSession.hpp"
 #include "runtime/presets/anomalyPreset.hpp"
-#include "runtime/runtimeFactory.hpp"
-#include "runtime/runtimeSession.hpp"
+#include "runtime/streamSession.hpp"
+#include "runtime/visionRuntime.hpp"

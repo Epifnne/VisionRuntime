@@ -68,8 +68,9 @@ public:
 	BatchPipelineExecutor(BatchPipelineExecutor&&) = delete;
 	BatchPipelineExecutor& operator=(BatchPipelineExecutor&&) = delete;
 
-	[[nodiscard]] core::Result<TaskHandle<ResultType>> submit(
+	[[nodiscard]] core::Result<TaskHandle<ResultType>> submitScoped(
 		pipeline::PipelinePacket packet,
+		std::shared_ptr<ExecutionScope> scope,
 		CompletionCallback<ResultType> callback = {}) override {
 		std::unique_lock lock(entryMutex_);
 		if (!pipeline_) {
@@ -84,6 +85,10 @@ public:
 			(taskTimeout_->count() <= 0 || taskTimeout_->count() > 86400000)) {
 			return submitFailure(core::StatusCode::InvalidArgument,
 				"task timeout must be in [1, 86400000] milliseconds");
+		}
+		if (scope && scope->cancelRequested()) {
+			return submitFailure(core::StatusCode::Cancelled,
+				"execution scope was cancelled");
 		}
 		const auto deadline = taskDeadline(packet.identity(), taskTimeout_);
 		if (!accepting_) {
@@ -101,6 +106,10 @@ public:
 				return submitFailure(core::StatusCode::InvalidState,
 					"executor has stopped accepting tasks");
 			}
+			if (scope && scope->cancelRequested()) {
+				return submitFailure(core::StatusCode::Cancelled,
+					"execution scope was cancelled");
+			}
 		}
 		if (deadlineExceeded(deadline)) {
 			return submitFailure(core::StatusCode::DeadlineExceeded,
@@ -112,7 +121,8 @@ public:
 		}
 
 		const auto taskId = nextTaskId_.fetch_add(1);
-		Task task(taskId, std::move(packet), std::move(callback), deadline);
+		auto lease = scope ? scope->acquire() : ExecutionScope::Lease{};
+		Task task(taskId, std::move(packet), std::move(callback), deadline, std::move(lease));
 		auto handle = task.handle();
 		entryQueue_.push_back(std::move(task));
 		entryReady_.notify_one();

@@ -26,15 +26,15 @@ struct TaskParallelOptions {
 	bool preserveSubmissionOrder = true;
 };
 
-template<typename ResultType>
+template<typename ResultType, typename InputType = pipeline::PipelinePacket>
 using PipelineFactory = std::function<
-	core::Result<std::unique_ptr<pipeline::IVisionPipeline<ResultType>>>()>;
+	core::Result<std::unique_ptr<pipeline::IVisionPipeline<ResultType, InputType>>>()>;
 
-template<typename ResultType>
-class TaskParallelPipelineExecutor final : public IPipelineExecutor<ResultType> {
+template<typename ResultType, typename InputType = pipeline::PipelinePacket>
+class TaskParallelPipelineExecutor final : public IPipelineExecutor<ResultType, InputType> {
 public:
 	[[nodiscard]] static core::Result<std::unique_ptr<TaskParallelPipelineExecutor>> create(
-		const PipelineFactory<ResultType>& factory,
+		const PipelineFactory<ResultType, InputType>& factory,
 		ExecutorOptions options = {},
 		TaskParallelOptions parallel = {}) {
 		if (!factory || options.queueCapacity == 0 || parallel.workerCount == 0 ||
@@ -48,7 +48,7 @@ public:
 				"maxInFlight >= workerCount and a valid task timeout");
 		}
 		try {
-			std::vector<std::unique_ptr<pipeline::IVisionPipeline<ResultType>>> pipelines;
+			std::vector<std::unique_ptr<pipeline::IVisionPipeline<ResultType, InputType>>> pipelines;
 			pipelines.reserve(parallel.workerCount);
 			for (std::size_t i = 0; i < parallel.workerCount; ++i) {
 				auto built = factory();
@@ -84,10 +84,15 @@ public:
 	TaskParallelPipelineExecutor(const TaskParallelPipelineExecutor&) = delete;
 	TaskParallelPipelineExecutor& operator=(const TaskParallelPipelineExecutor&) = delete;
 
-	[[nodiscard]] core::Result<TaskHandle<ResultType>> submit(
-		pipeline::PipelinePacket packet,
+	[[nodiscard]] core::Result<TaskHandle<ResultType>> submitScoped(
+		InputType input,
+		std::shared_ptr<ExecutionScope> scope,
 		CompletionCallback<ResultType> callback = {}) override {
-		const auto deadline = taskDeadline(packet.identity(), options_.taskTimeout);
+		if (scope && scope->cancelRequested()) {
+			return failure<TaskHandle<ResultType>>(core::StatusCode::Cancelled,
+				"execution scope was cancelled");
+		}
+		const auto deadline = taskDeadlineForInput(input, options_.taskTimeout);
 		std::unique_lock lock(mutex_);
 		if (!accepting_) {
 			return failure<TaskHandle<ResultType>>(core::StatusCode::InvalidState,
@@ -110,6 +115,10 @@ public:
 				return failure<TaskHandle<ResultType>>(core::StatusCode::InvalidState,
 					"executor has stopped accepting tasks");
 			}
+			if (scope && scope->cancelRequested()) {
+				return failure<TaskHandle<ResultType>>(core::StatusCode::Cancelled,
+					"execution scope was cancelled");
+			}
 		}
 		if (deadlineExceeded(deadline)) {
 			return failure<TaskHandle<ResultType>>(core::StatusCode::DeadlineExceeded,
@@ -120,7 +129,8 @@ public:
 				"executor queue or maxInFlight reached its capacity");
 		}
 		const auto index = free_.front();
-		Task task(nextTaskId_, std::move(packet), std::move(callback), deadline);
+		auto lease = scope ? scope->acquire() : ExecutionScope::Lease{};
+		Task task(nextTaskId_, std::move(input), std::move(callback), deadline, std::move(lease));
 		auto handle = task.handle();
 		pending_.push_back(index);
 		if (preserveSubmissionOrder_) deliveryOrder_.push_back(index);
@@ -161,14 +171,14 @@ public:
 	}
 
 private:
-	using Task = ExecutorTask<ResultType>;
+	using Task = ExecutorTask<ResultType, InputType>;
 	struct Slot {
 		std::optional<Task> task;
 		std::optional<core::Result<ResultType>> result;
 	};
 
 	TaskParallelPipelineExecutor(
-		std::vector<std::unique_ptr<pipeline::IVisionPipeline<ResultType>>> pipelines,
+		std::vector<std::unique_ptr<pipeline::IVisionPipeline<ResultType, InputType>>> pipelines,
 		ExecutorOptions options, TaskParallelOptions parallel)
 		: options_(options), pipelines_(std::move(pipelines)), slots_(parallel.maxInFlight),
 		  preserveSubmissionOrder_(parallel.preserveSubmissionOrder) {
@@ -194,7 +204,7 @@ private:
 	}
 
 	[[nodiscard]] static core::Result<ResultType> execute(
-		pipeline::IVisionPipeline<ResultType>& pipeline, Task& task) noexcept {
+		pipeline::IVisionPipeline<ResultType, InputType>& pipeline, Task& task) noexcept {
 		if (task.cancellationRequested()) {
 			return core::Result<ResultType>::failure(core::Status::error(
 				core::StatusCode::Cancelled, "task was cancelled"));
@@ -205,7 +215,7 @@ private:
 		}
 		task.markRunning();
 		try {
-			return pipeline.run(std::move(task.packet()));
+			return pipeline.run(std::move(task.input()));
 		} catch (const std::exception& error) {
 			return failure<ResultType>(core::StatusCode::Internal,
 				std::string("pipeline execution threw an exception: ") + error.what());
@@ -215,7 +225,7 @@ private:
 		}
 	}
 
-	void runWorker(pipeline::IVisionPipeline<ResultType>& pipeline) noexcept {
+	void runWorker(pipeline::IVisionPipeline<ResultType, InputType>& pipeline) noexcept {
 		for (;;) {
 			std::size_t index;
 			{
@@ -267,7 +277,7 @@ private:
 	}
 
 	const ExecutorOptions options_;
-	std::vector<std::unique_ptr<pipeline::IVisionPipeline<ResultType>>> pipelines_;
+	std::vector<std::unique_ptr<pipeline::IVisionPipeline<ResultType, InputType>>> pipelines_;
 	// Slots stay reserved through callback completion, bounding out-of-order results too.
 	std::vector<Slot> slots_;
 	std::deque<std::size_t> pending_;

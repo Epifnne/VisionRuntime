@@ -3,7 +3,7 @@
 A model-free example of a custom VisionRuntime operator:
 
 ```text
-FileSource -> RuntimeSession -> SerialPipelineExecutor -> OpenCvPipeline
+FileSource -> StreamSession -> SerialPipelineExecutor -> OpenCvPipeline
   -> copy original image
   -> mockYoloDetect
   -> route boxes

@@ -1,10 +1,12 @@
 #pragma once
 
 #include "executor/batchPipelineExecutor.hpp"
+#include "executor/executionScope.hpp"
 #include "executor/executorOptions.hpp"
+#include "executor/executorRegistry.hpp"
 #include "executor/executorTask.hpp"
-#include "executor/frameExecutor.hpp"
 #include "executor/iPipelineExecutor.hpp"
+#include "executor/nodeGroupExecutor.hpp"
 #include "executor/parallelPipelineExecutor.hpp"
 #include "executor/serialPipelineExecutor.hpp"
 #include "executor/taskParallelPipelineExecutor.hpp"

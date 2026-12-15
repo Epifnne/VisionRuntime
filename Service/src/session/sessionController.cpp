@@ -25,12 +25,6 @@ SessionLifecycle SessionController::state() const {
 }
 
 core::Result<void> SessionController::configure(
-	std::unique_ptr<AnomalySession> session,
-	std::size_t sourceCount) {
-	return configureSession(adoptRuntime(std::move(session)), sourceCount);
-}
-
-core::Result<void> SessionController::configureSession(
 	std::unique_ptr<IInspectionSession> session, std::size_t sourceCount) {
 	std::lock_guard operationLock(operationMutex_);
 	if (!session) {

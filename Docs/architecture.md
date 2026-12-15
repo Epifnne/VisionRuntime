@@ -23,8 +23,8 @@ same business library. UI preview is a simulation, not runtime validation.
 ```text
 IFrameSource
     -> Frame / PipelinePacket
-    -> RuntimeSession / FrameExecutor
-    -> IPipelineExecutor
+    -> runtime::VisionRuntime -> runtime::ISession (StreamSession / InspectionSession)
+    -> IPipelineExecutor<Output, Input>
     -> Pipeline
     -> typed result / future / callback
 
@@ -41,6 +41,23 @@ Executors add asynchronous submission and scheduling without interpreting
 model or algorithm semantics. Staged pipelines additionally expose preprocessing,
 inference, and postprocessing so different frames can overlap across stages.
 Pure OpenCV algorithms do not masquerade as inference backends.
+
+## Runtime Layers
+
+| Layer | Responsibility |
+| --- | --- |
+| `pipeline`, `graph` | `IVisionPipeline<Output, Input>`; strongly typed `NodeGroup`-based `PartPipelineSpec`/`PartPipelineBuilder`; `DetectionContribution` and `PartFrameResult` |
+| `executor` | `ExecutionScope`, `IPipelineExecutor<Output, Input>`, `ExecutorRegistry`, and `NodeGroupExecutor` for intra-frame multi-executor graphs |
+| `runtime::VisionRuntime` | Long-lived host that creates executors and sessions and keeps warm executors alive across sessions |
+| `runtime::ISession` | Single-use lifecycle: `StreamSession<T>` for continuous or per-frame results and `InspectionSession` for correlated multi-camera inspections |
+
+`InspectionSession` delegates grouping to an `IAggregator`.
+`SimpleViewAggregator` emits one `ViewDecision` per camera view;
+`HierarchicalPartAggregator` reduces item -> part -> workpiece results from
+fixed `CaptureSlot`s. Aggregators may add a two-phase cross-frame
+`JointComputeTask`: slots are collected first, then the joint computation runs
+on an executor before the final result is delivered. `ISession` exposes
+`SessionObservers` (frame, source fault, outcome) and `SessionSummary`.
 
 ## Runtime Module Boundaries
 
@@ -145,6 +162,40 @@ thread termination or guaranteed shutdown timeout.
 Failures use `Status`/`Result<T>`; pipeline and callback exceptions are contained
 at thread boundaries. Business-owned workers and device actions remain the
 application's lifecycle responsibility.
+
+### Event-inspection coordination
+
+Each `InspectionSession` has one coordinator owning inspection/slot state,
+absolute deadlines, aggregation and summary snapshots. Sources, executors and
+synchronous commands submit bounded MPSC events. Capture requests reserve their
+completion capacity before the Source is called; an expired inspection does not
+release a still-running task's reservation.
+
+The coordinator alone produces delivery notices, through a bounded outbox and
+nonblocking SPSC handoff. The delivery thread invokes final, frame, outcome and
+source-fault observers. Slow observers cannot block aggregation or form a cycle
+when synchronously calling `beginInspection()`/`requestCapture()`. Admission
+includes final results until their observer returns, so a reentrant begin may
+explicitly return `QueueFull`. Original typed per-view pipeline observers retain
+their worker-thread telemetry semantics.
+
+Stop intent has an independent wake channel and can only escalate. The
+coordinator requests nonblocking source stop and immediate executor cancellation;
+external `wait()` joins producers while the coordinator continues consuming.
+Only after producers have stopped and the outbox has drained does it close
+delivery. No coordinator joins a producer or waits for observer capacity.
+
+`HierarchicalPartAggregator` uses fixed required camera/frame slots, typed
+per-item observations and item -> part -> workpiece reducers. Several cameras
+share a part's executor; its factory creates a separate mutable Pipeline per
+worker. Semantic grouping does not assign one thread to each camera. Reducers
+execute on the coordinator and must be short and nonblocking. Missing, failed or
+malformed contributions propagate failure before business reduction;
+product-specific Review semantics remain typed values.
+`SimpleViewAggregator` routes use independent serial executors per camera.
+
+See the [integration and capacity contract](../Samples/eventInspection/README.md#coordination-capacity-and-callback-contract)
+and [implementation plan/status](eventInspectionCoordinatorPlan.md).
 
 ## Configuration and Deployment
 

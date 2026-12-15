@@ -11,10 +11,12 @@ vendor-neutral pipelines, and deployable inference plugins.
   [source timing and limitations](Samples/README.md#sources-and-paths).
 - Move-only frames, pooled buffers, and composable typed preprocessing.
 - Serial, stage-parallel, whole-image task-parallel, and batch execution.
+- `runtime::VisionRuntime` hosts `StreamSession` and `InspectionSession`; bounded
+  event-inspection coordination uses `SimpleViewAggregator` or the typed
+  [multi-camera, multi-frame `HierarchicalPartAggregator`](Samples/eventInspection/README.md#typed-part-inspection-opt-in).
 - Typed DAG construction and explicit C++ graph execution with bounded workers,
   conditional nodes, finalizers, cancellation, deadlines, and FIFO delivery.
-  Graph creation uses `RuntimeFactory::createGraphExecutor` or
-  `createGraphRuntime`; product profiles do not dynamically assemble graphs.
+  Graph creation uses `VisionRuntime::createGraphExecutor`; product profiles do not dynamically assemble graphs.
 - OpenVINO and TensorRT C ABI plugins selected at deployment time, without
   automatic backend fallback. ONNX Runtime is not yet implemented.
 - Optional Service, Qt Quick Shell, and Designer for profile-driven products.

@@ -1,5 +1,5 @@
 #include "executor/taskParallelPipelineExecutor.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/visionRuntime.hpp"
 
 #include <gtest/gtest.h>
 
@@ -366,45 +366,45 @@ TEST(TaskParallelExecutorTest, FactoryRejectsInvalidOptionsAndCleansUpPartialCon
 	}));
 }
 
-TEST(TaskParallelExecutorTest, RuntimeFactoryRequiresIndependentPipelineFactory) {
+TEST(TaskParallelExecutorTest, VisionRuntimeRequiresIndependentPipelineFactory) {
 	auto control = std::make_shared<Control>();
 	vr::config::DeploymentConfig config;
 	config.executor.performancePolicy = vr::config::PerformancePolicy::TaskParallel;
 	config.executor.workerCount = 2;
 	config.executor.maxInFlight = 4;
-	auto single = vr::runtime::RuntimeFactory::createExecutor<int>(
+	auto single = vr::runtime::VisionRuntime::createExecutor<int>(
 		std::make_unique<TestPipeline>(control), config);
 	ASSERT_FALSE(single);
-	auto built = vr::runtime::RuntimeFactory::createExecutor<int>(factory(control), config);
+	auto built = vr::runtime::VisionRuntime::createExecutor<int>(factory(control), config);
 	ASSERT_TRUE(built);
 	auto submitted = built.value()->submit(packet(42));
 	ASSERT_TRUE(submitted);
 	built.value()->wait();
 	EXPECT_EQ(submitted->future().get().value(), 42);
-	auto batch = vr::runtime::RuntimeFactory::createBatchExecutor<int>(nullptr, config, {});
+	auto batch = vr::runtime::VisionRuntime::createBatchExecutor<int>(nullptr, config, {});
 	ASSERT_FALSE(batch);
 	EXPECT_EQ(batch.status().code(), vr::core::StatusCode::InvalidArgument);
-	EXPECT_FALSE(vr::runtime::RuntimeFactory::createExecutor<int>(nullptr, config));
-	EXPECT_FALSE(vr::runtime::RuntimeFactory::createRuntime<int>(nullptr, nullptr, config));
+	EXPECT_FALSE(vr::runtime::VisionRuntime::createExecutor<int>(nullptr, config));
+	EXPECT_FALSE(vr::runtime::VisionRuntime::createStreamSession<int>(nullptr, nullptr, config));
 }
 
-TEST(TaskParallelExecutorTest, RuntimeSessionFactoryProcessesFiniteSource) {
+TEST(TaskParallelExecutorTest, StreamSessionFactoryProcessesFiniteSource) {
 	vr::config::DeploymentConfig config;
 	config.executor.performancePolicy = vr::config::PerformancePolicy::TaskParallel;
 	config.executor.workerCount = 2;
 	config.executor.maxInFlight = 4;
 	config.executor.queueFullPolicy = vr::config::QueueFullPolicy::Block;
 	std::vector<int> values;
-	auto runtime = vr::runtime::RuntimeFactory::createRuntime<int>(
+	auto session = vr::runtime::VisionRuntime::createStreamSession<int>(
 		std::make_unique<FiniteSource>(), [] {
 			return vr::core::Result<std::unique_ptr<vr::pipeline::IVisionPipeline<int>>>::success(
 				std::make_unique<ConstantPipeline>());
 		}, config, {.completionCallback = [&](auto, const auto& result) {
 			values.push_back(result.value());
 		}});
-	ASSERT_TRUE(runtime);
-	ASSERT_TRUE(runtime.value()->start());
-	const auto summary = runtime.value()->wait();
+	ASSERT_TRUE(session);
+	ASSERT_TRUE(session.value()->start());
+	const auto summary = session.value()->wait();
 	EXPECT_EQ(summary.received, 6U);
 	EXPECT_EQ(summary.completed, 6U);
 	EXPECT_EQ(summary.failed, 0U);

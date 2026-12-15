@@ -1,11 +1,11 @@
 #include "common/boundedBlockingQueue.hpp"
 #include "core/completionDispatcher.hpp"
 #include "executor/executorTask.hpp"
-#include "executor/frameExecutor.hpp"
 #include "executor/parallelPipelineExecutor.hpp"
 #include "executor/serialPipelineExecutor.hpp"
 #include "memory/cpuAllocator.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/streamSession.hpp"
+#include "runtime/visionRuntime.hpp"
 
 #include <gtest/gtest.h>
 
@@ -485,9 +485,9 @@ TEST(ParallelPipelineExecutorTest, ImmediateStopCancelsRunningStage) {
 		visionRuntime::core::StatusCode::Cancelled);
 }
 
-TEST(RuntimeFactoryTest, CreatesConfiguredExecutorStrategy) {
+TEST(VisionRuntimeTest, CreatesConfiguredExecutorStrategy) {
 	visionRuntime::config::DeploymentConfig config;
-	auto serial = visionRuntime::runtime::RuntimeFactory::createExecutor<int>(
+	auto serial = visionRuntime::runtime::VisionRuntime::createExecutor<int>(
 		std::make_unique<SequencePipeline>(), config);
 	ASSERT_TRUE(serial);
 	EXPECT_NE(dynamic_cast<visionRuntime::executor::SerialPipelineExecutor<int>*>(
@@ -497,7 +497,7 @@ TEST(RuntimeFactoryTest, CreatesConfiguredExecutorStrategy) {
 
 	config.executor.performancePolicy =
 		visionRuntime::config::PerformancePolicy::PipelineParallel;
-	auto parallel = visionRuntime::runtime::RuntimeFactory::createExecutor<int>(
+	auto parallel = visionRuntime::runtime::VisionRuntime::createExecutor<int>(
 		std::make_unique<OverlapPipeline>(), config);
 	ASSERT_TRUE(parallel);
 	EXPECT_NE(dynamic_cast<visionRuntime::executor::ParallelPipelineExecutor<int>*>(
@@ -506,12 +506,12 @@ TEST(RuntimeFactoryTest, CreatesConfiguredExecutorStrategy) {
 	(*parallel)->wait();
 }
 
-TEST(RuntimeFactoryTest, RejectsNonStagedPipelineForParallelPolicy) {
+TEST(VisionRuntimeTest, RejectsNonStagedPipelineForParallelPolicy) {
 	visionRuntime::config::DeploymentConfig config;
 	config.executor.performancePolicy =
 		visionRuntime::config::PerformancePolicy::PipelineParallel;
 
-	auto executor = visionRuntime::runtime::RuntimeFactory::createExecutor<int>(
+	auto executor = visionRuntime::runtime::VisionRuntime::createExecutor<int>(
 		std::make_unique<SequencePipeline>(), config);
 
 	EXPECT_FALSE(executor);
@@ -519,29 +519,29 @@ TEST(RuntimeFactoryTest, RejectsNonStagedPipelineForParallelPolicy) {
 		visionRuntime::core::StatusCode::InvalidArgument);
 }
 
-TEST(RuntimeFactoryTest, CreatesRunnableSession) {
+TEST(VisionRuntimeTest, CreatesRunnableSession) {
 	using namespace visionRuntime;
 	config::DeploymentConfig config;
-	executor::FrameExecutionOptions<int> options;
+	runtime::StreamSessionOptions<int> options;
 	options.frameCount = 3;
 
-	auto runtime = runtime::RuntimeFactory::createRuntime<int>(
+	auto session = runtime::VisionRuntime::createStreamSession<int>(
 		std::make_unique<CountingSource>(),
 		std::make_unique<SequencePipeline>(), config, std::move(options));
 
-	ASSERT_TRUE(runtime);
-	ASSERT_TRUE((*runtime)->start());
-	const auto summary = (*runtime)->wait();
+	ASSERT_TRUE(session);
+	ASSERT_TRUE((*session)->start());
+	const auto summary = (*session)->wait();
 	EXPECT_EQ(summary.received, 3U);
 	EXPECT_EQ(summary.submitted, 2U);
 	EXPECT_EQ(summary.completed, 2U);
 }
 
-TEST(FrameExecutorTest, AppliesFrameLimitAndSkipsSourceFailures) {
+TEST(StreamSessionTest, AppliesFrameLimitAndSkipsSourceFailures) {
 	using namespace visionRuntime;
-	executor::FrameExecutionOptions<int> options;
+	runtime::StreamSessionOptions<int> options;
 	options.frameCount = 3;
-	options.sourceFailurePolicy = executor::SourceFailurePolicy::Skip;
+	options.sourceFailurePolicy = runtime::SourceFailurePolicy::Skip;
 	std::vector<int> results;
 	options.completionCallback = [&results](auto, const auto& result) {
 		if (result) {
@@ -549,13 +549,13 @@ TEST(FrameExecutorTest, AppliesFrameLimitAndSkipsSourceFailures) {
 		}
 	};
 
-	executor::FrameExecutor<int> executor(
+	runtime::StreamSession<int> session(
 		std::make_unique<CountingSource>(),
 		std::make_unique<executor::SerialPipelineExecutor<int>>(
 			std::make_unique<SequencePipeline>()),
 		std::move(options));
-	ASSERT_TRUE(executor.start());
-	const auto summary = executor.wait();
+	ASSERT_TRUE(session.start());
+	const auto summary = session.wait();
 
 	EXPECT_EQ(summary.received, 3U);
 	EXPECT_EQ(summary.sourceFailures, 1U);

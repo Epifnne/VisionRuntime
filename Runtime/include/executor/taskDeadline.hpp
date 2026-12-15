@@ -24,6 +24,20 @@ using TaskDeadline = std::optional<std::chrono::steady_clock::time_point>;
 	return origin + *timeout;
 }
 
+template<typename InputType>
+[[nodiscard]] inline TaskDeadline taskDeadlineForInput(
+	const InputType& input,
+	const std::optional<std::chrono::milliseconds>& timeout) {
+	if (!timeout) {
+		return std::nullopt;
+	}
+	if constexpr (requires { input.identity(); }) {
+		return taskDeadline(input.identity(), timeout);
+	} else {
+		return std::chrono::steady_clock::now() + *timeout;
+	}
+}
+
 [[nodiscard]] inline bool deadlineExceeded(TaskDeadline deadline) noexcept {
 	return deadline && std::chrono::steady_clock::now() >= *deadline;
 }

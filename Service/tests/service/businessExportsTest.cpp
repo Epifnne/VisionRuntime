@@ -4,7 +4,7 @@
 #include "service/visionService.hpp"
 #include "camera/fileSource.hpp"
 #include "pipeline/openCvPipelineBuilder.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/visionRuntime.hpp"
 #include "memory/cpuAllocator.hpp"
 
 #include <gtest/gtest.h>
@@ -557,12 +557,12 @@ protected:
 		if (!pipeline) {
 			return core::Result<visionService::ProductApplication>::failure(pipeline.status());
 		}
-		executor::FrameExecutionOptions<Measurement> options;
+		runtime::StreamSessionOptions<Measurement> options;
 		options.resultObserver = [state = state.value()](auto, const auto&, auto, const auto& result) {
 			ASSERT_TRUE(result);
 			EXPECT_TRUE(state->set(result.value()));
 		};
-		auto runtime = runtime::RuntimeFactory::createRuntime<Measurement>(
+		auto runtime = runtime::VisionRuntime::createStreamSession<Measurement>(
 			std::move(source).value(),
 			std::make_unique<pipeline::OpenCvPipeline<Measurement>>(std::move(pipeline).value()),
 			config::DeploymentConfig{.executor = {
@@ -570,8 +570,7 @@ protected:
 		if (!runtime) {
 			return core::Result<visionService::ProductApplication>::failure(runtime.status());
 		}
-		application.session = visionService::session::adoptProductRuntime<Measurement>(
-			std::move(runtime).value());
+		application.session = std::move(runtime).value();
 		return core::Result<visionService::ProductApplication>::success(std::move(application));
 	}
 	std::filesystem::path root;

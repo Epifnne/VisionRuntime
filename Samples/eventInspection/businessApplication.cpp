@@ -5,7 +5,7 @@
 #include "config/buildProfile.hpp"
 #include "exports/productEntry.hpp"
 #include "pipeline/openCvPipelineBuilder.hpp"
-#include "runtime/eventInspectionSession.hpp"
+#include "runtime/visionRuntime.hpp"
 
 #include <opencv2/core.hpp>
 
@@ -70,6 +70,41 @@ core::Result<std::unique_ptr<pipeline::IVisionPipeline<T>>> makePipeline(Args&&.
 		std::make_unique<pipeline::OpenCvPipeline<T>>(std::move(built).value()));
 }
 
+// Runs a typed pipeline, publishes its typed result, and reduces it to the
+// ViewDecision consumed by runtime::SimpleViewAggregator.
+template<typename T>
+class DecisionPipeline final : public pipeline::IVisionPipeline<runtime::ViewDecision> {
+public:
+	using Decide = std::function<runtime::ViewDecision(const T&)>;
+	using Observe = std::function<void(const pipeline::FrameIdentity&, const core::Result<T>&)>;
+	DecisionPipeline(std::unique_ptr<pipeline::IVisionPipeline<T>> inner, Decide decide, Observe observe)
+		: inner_(std::move(inner)), decide_(std::move(decide)), observe_(std::move(observe)) {}
+	core::Result<runtime::ViewDecision> run(pipeline::PipelinePacket packet) override {
+		const auto identity = packet.identity();
+		auto result = inner_->run(std::move(packet));
+		observe_(identity, result);
+		if (!result) { return core::Result<runtime::ViewDecision>::failure(result.status()); }
+		return core::Result<runtime::ViewDecision>::success(decide_(result.value()));
+	}
+	void finishBatch() noexcept override { inner_->finishBatch(); }
+private:
+	std::unique_ptr<pipeline::IVisionPipeline<T>> inner_;
+	Decide decide_;
+	Observe observe_;
+};
+
+template<typename T>
+core::Result<void> addViewRoute(runtime::InspectionSession& session, std::uint32_t cameraId,
+	std::unique_ptr<camera::EventTriggerSource> source,
+	std::unique_ptr<pipeline::IVisionPipeline<T>> pipeline,
+	typename DecisionPipeline<T>::Decide decide, typename DecisionPipeline<T>::Observe observe) {
+	auto executor = runtime::VisionRuntime::createSerialExecutor<runtime::ViewDecision>(
+		std::make_unique<DecisionPipeline<T>>(std::move(pipeline), std::move(decide), std::move(observe)));
+	if (!executor) { return core::Result<void>::failure(executor.status()); }
+	return session.addCameraRoute<runtime::ViewDecision>(
+		cameraId, std::move(source), std::move(executor).value());
+}
+
 struct SharedState {
 	std::mutex mutex;
 	std::condition_variable ready;
@@ -117,12 +152,11 @@ core::Result<std::unique_ptr<camera::EventTriggerSource>> createEventSource(
 
 // The business owns sensor input and delayed scheduling; Service only manages
 // this object's lifecycle, and the framework owns acquisition/routing.
-class BusinessSession final : public visionService::session::IInspectionSession {
+class BusinessSession final : public runtime::ISession {
 public:
-	BusinessSession(std::unique_ptr<runtime::EventInspectionSession> runtime,
+	BusinessSession(std::unique_ptr<runtime::InspectionSession> session,
 		std::shared_ptr<SharedState> state, SimulationOptions options)
-		: runtime_(runtime.get()), session_(visionService::session::adoptEventInspectionSession(
-			std::move(runtime))), state_(std::move(state)), options_(options) {}
+		: session_(std::move(session)), state_(std::move(state)), options_(options) {}
 	~BusinessSession() override { requestStop(executor::StopMode::Immediate); wait(); }
 	core::Result<void> start() override {
 		auto started = session_->start();
@@ -144,7 +178,7 @@ public:
 		state_->ready.notify_all();
 		session_->requestStop(mode);
 	}
-	visionService::session::SessionSummary wait() override {
+	runtime::SessionSummary wait() override {
 		// Wait on Runtime first: a terminal acquisition fault also stops the
 		// business scheduler, even when no more sensor events are arriving.
 		auto result = session_->wait();
@@ -160,7 +194,7 @@ public:
 		}
 		return result;
 	}
-	visionService::session::SessionSummary currentSummary() const override {
+	runtime::SessionSummary currentSummary() const override {
 		return session_->currentSummary();
 	}
 	bool stopRequested() const override { return session_->stopRequested(); }
@@ -171,9 +205,11 @@ public:
 	camera::ICameraDevice* cameraDevice(std::size_t index) const noexcept override {
 		return session_->cameraDevice(index);
 	}
-	bool allowsDirectTrigger(std::size_t) const noexcept override { return false; }
-	core::Result<void> addObservers(visionService::session::SessionObservers observers) override {
-		return session_->addObservers(std::move(observers));
+	bool allowsDirectTrigger(std::size_t index) const noexcept override {
+		return session_->allowsDirectTrigger(index);
+	}
+	core::Result<void> addSessionObservers(runtime::SessionObservers observers) override {
+		return session_->addSessionObservers(std::move(observers));
 	}
 private:
 	struct Event {
@@ -206,9 +242,10 @@ private:
 					if (state_->ready.wait_until(lock, event.at, [this] { return state_->stop; })) { return; }
 				}
 				if (!event.view) {
-					auto opened = runtime_->beginInspection(event.workpiece, {0, 1}, 1s);
+					auto opened = session_->beginInspection(
+						event.workpiece, {{0, 0}, {1, 0}}, 1s);
 					if (!opened) {
-						if (!runtime_->stopRequested()) { fail(opened.status()); }
+						if (!session_->stopRequested()) { fail(opened.status()); }
 						return;
 					}
 					for (std::uint32_t view = 0; view < 2; ++view) {
@@ -216,9 +253,10 @@ private:
 						events.push({event.at + options_.delays[view], event.workpiece, view, opened.value()});
 					}
 				} else {
-					auto capture = runtime_->requestCapture(event.inspection, *event.view, event.at + 200ms);
+					auto capture = session_->requestCapture(
+						event.inspection, {*event.view, 0}, event.at + 200ms);
 					if (!capture) {
-						if (!runtime_->stopRequested()) { fail(capture.status()); }
+						if (!session_->stopRequested()) { fail(capture.status()); }
 						return;
 					}
 				}
@@ -235,8 +273,7 @@ private:
 			fail(core::Status::error(core::StatusCode::Internal, "business scheduler threw an unknown exception"));
 		}
 	}
-	runtime::EventInspectionSession* runtime_;
-	std::unique_ptr<visionService::session::IInspectionSession> session_;
+	std::unique_ptr<runtime::InspectionSession> session_;
 	std::shared_ptr<SharedState> state_;
 	SimulationOptions options_;
 	std::thread scheduler_;
@@ -304,8 +341,8 @@ core::Result<visionService::ProductApplication> createApplication(
 			!sideState ? sideState.status() : resultState.status());
 	}
 	auto shared = std::make_shared<SharedState>();
-	auto runtime = std::make_unique<runtime::EventInspectionSession>(
-		[state = resultState.value(), shared](const runtime::InspectionResult& result) {
+	auto aggregator = runtime::SimpleViewAggregator::create(
+		[state = resultState.value(), shared](const runtime::SimpleInspectionResult& result) {
 			std::lock_guard lock(shared->mutex);
 			auto& summary = shared->summary;
 			summary.workpieceId = result.workpieceId;
@@ -317,10 +354,10 @@ core::Result<visionService::ProductApplication> createApplication(
 			}
 			nlohmann::json views = nlohmann::json::array();
 			for (const auto& view : result.views) {
-				views.push_back({{"viewId", view.viewId}, {"captureId", view.capture
+				views.push_back({{"viewId", view.cameraId}, {"captureId", view.capture
 					? nlohmann::json(view.capture->captureId) : nlohmann::json(nullptr)},
-					{"decision", !view.status ? "FAULT" :
-						view.decision == runtime::ViewDecision::Ok ? "OK" : "NG"},
+					{"decision", !view.status || !view.decision ? "FAULT" :
+						*view.decision == runtime::ViewDecision::Ok ? "OK" : "NG"},
 					{"status", view.status.toString()}});
 			}
 			summary.views = views.dump();
@@ -329,6 +366,10 @@ core::Result<visionService::ProductApplication> createApplication(
 			++shared->completed;
 			shared->ready.notify_all();
 		});
+	if (!aggregator) { return core::Result<Application>::failure(aggregator.status()); }
+	auto created = runtime::VisionRuntime::createInspectionSession(std::move(aggregator).value());
+	if (!created) { return core::Result<Application>::failure(created.status()); }
+	auto session = std::move(created).value();
 	auto topSource = createEventSource(profile.sources[0], false);
 	auto sideSource = createEventSource(profile.sources[1], true);
 	auto topPipeline = makePipeline<Brightness, BrightnessAlgorithm>(minimumBrightness);
@@ -337,16 +378,16 @@ core::Result<visionService::ProductApplication> createApplication(
 		return core::Result<Application>::failure(!topSource ? topSource.status() :
 			!sideSource ? sideSource.status() : !topPipeline ? topPipeline.status() : sidePipeline.status());
 	}
-	auto top = runtime->addRoute<Brightness>(0, std::move(topSource).value(), std::move(topPipeline).value(),
-		[](const Brightness& value) { return core::Result<runtime::ViewDecision>::success(
-			value.accepted ? runtime::ViewDecision::Ok : runtime::ViewDecision::Ng); },
+	auto top = addViewRoute<Brightness>(*session, 0, std::move(topSource).value(), std::move(topPipeline).value(),
+		[](const Brightness& value) {
+			return value.accepted ? runtime::ViewDecision::Ok : runtime::ViewDecision::Ng; },
 		typedObserver(topState.value(), shared));
-	auto side = runtime->addRoute<Edges>(1, std::move(sideSource).value(), std::move(sidePipeline).value(),
-		[expectedTransitions](const Edges& value) { return core::Result<runtime::ViewDecision>::success(
-			value.transitions == expectedTransitions ? runtime::ViewDecision::Ok : runtime::ViewDecision::Ng); },
+	auto side = addViewRoute<Edges>(*session, 1, std::move(sideSource).value(), std::move(sidePipeline).value(),
+		[expectedTransitions](const Edges& value) {
+			return value.transitions == expectedTransitions ? runtime::ViewDecision::Ok : runtime::ViewDecision::Ng; },
 		typedObserver(sideState.value(), shared));
 	if (!top || !side) { return core::Result<Application>::failure(!top ? top.status() : side.status()); }
-	application.session = std::make_unique<BusinessSession>(std::move(runtime), shared, options);
+	application.session = std::make_unique<BusinessSession>(std::move(session), shared, options);
 	return core::Result<Application>::success(std::move(application));
 }
 } // namespace visionProduct

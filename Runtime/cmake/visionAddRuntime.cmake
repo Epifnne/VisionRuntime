@@ -55,7 +55,7 @@ function(vision_add_runtime targetName)
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/hardwareTriggerSource.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/camera/timedTriggerSource.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/logs/logger.cpp
-		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/runtime/eventInspectionSession.cpp
+		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/runtime/inspectionCoordinator.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/postprocess/anomalyThresholdPostprocessor.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/preprocess/frameNodes/cvCenterCropNode.cpp
 		${VISION_RUNTIME_SOURCE_DIRECTORY}/src/preprocess/frameNodes/cvResizeNode.cpp

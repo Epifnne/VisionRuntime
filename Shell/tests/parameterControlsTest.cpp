@@ -8,7 +8,7 @@
 #include "serviceClient.hpp"
 #include "exports/businessExports.hpp"
 #include "camera/fileSource.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/visionRuntime.hpp"
 
 namespace {
 using namespace visionRuntime;
@@ -63,12 +63,12 @@ public:
 			auto source = camera::FileSource::create({
 				.directory = profile.sources.front().directory.directory, .extensions = {".ppm"}});
 			if (!source) return core::Result<visionService::ProductApplication>::failure(source.status());
-			auto runtime = runtime::RuntimeFactory::createRuntime<vision::AnomalyResult>(
+			auto runtime = runtime::VisionRuntime::createStreamSession<vision::AnomalyResult>(
 				std::move(source).value(), std::make_unique<CameraTestPipeline>(),
 				config::DeploymentConfig{.executor = {
 					.performancePolicy = config::PerformancePolicy::Serial}});
 			if (!runtime) return core::Result<visionService::ProductApplication>::failure(runtime.status());
-			application.session = visionService::session::adoptRuntime(std::move(runtime).value());
+			application.session = std::move(runtime).value();
 			return core::Result<visionService::ProductApplication>::success(std::move(application));
 		})) {
 		connect(&cameraClient_, &visionShell::ServiceClient::stateChanged,

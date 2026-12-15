@@ -10,7 +10,12 @@ gtest_discover_tests(graphExecutorTest)
 
 add_executable(eventInspectionTest runtime/eventInspectionTest.cpp)
 target_link_libraries(eventInspectionTest PRIVATE visionRuntime GTest::gtest_main)
-gtest_discover_tests(eventInspectionTest)
+gtest_discover_tests(eventInspectionTest PROPERTIES TIMEOUT 20)
+
+add_executable(boundedMpscQueueTest common/boundedMpscQueueTest.cpp)
+target_include_directories(boundedMpscQueueTest PRIVATE ${PROJECT_SOURCE_DIR}/Runtime/include)
+target_link_libraries(boundedMpscQueueTest PRIVATE GTest::gtest_main)
+gtest_discover_tests(boundedMpscQueueTest PROPERTIES TIMEOUT 15)
 
 add_executable(releaseContractTest runtime/releaseContractTest.cpp)
 target_link_libraries(releaseContractTest PRIVATE visionRuntime GTest::gtest_main)
@@ -280,6 +285,20 @@ add_executable(batchPipelineExecutorTest
 target_include_directories(batchPipelineExecutorTest PRIVATE ${PROJECT_SOURCE_DIR}/Runtime/include)
 target_link_libraries(batchPipelineExecutorTest PRIVATE visionRuntime GTest::gtest_main)
 gtest_discover_tests(batchPipelineExecutorTest)
+
+add_executable(executionScopeExecutorTest
+	executor/executionScopeExecutorTest.cpp
+)
+target_include_directories(executionScopeExecutorTest PRIVATE ${PROJECT_SOURCE_DIR}/Runtime/include)
+target_link_libraries(executionScopeExecutorTest PRIVATE visionRuntime GTest::gtest_main)
+gtest_discover_tests(executionScopeExecutorTest PROPERTIES TIMEOUT 20)
+
+add_executable(nodeGroupExecutorTest
+	executor/nodeGroupExecutorTest.cpp
+)
+target_include_directories(nodeGroupExecutorTest PRIVATE ${PROJECT_SOURCE_DIR}/Runtime/include)
+target_link_libraries(nodeGroupExecutorTest PRIVATE visionRuntime GTest::gtest_main)
+gtest_discover_tests(nodeGroupExecutorTest PROPERTIES TIMEOUT 20)
 
 add_executable(multiCameraSessionTest
 	runtime/multiCameraSessionTest.cpp

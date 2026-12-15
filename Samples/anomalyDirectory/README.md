@@ -14,7 +14,7 @@ single-source serial inference and multi-source batch inference. The historical
 ```
 
 One source and `maxBatchSize` omitted or 1 use the serial runtime. Multiple
-sources or `maxBatchSize > 1` use `MultiCameraSession` and the batch executor.
+sources or `maxBatchSize > 1` use a `StreamSession` with the batch executor.
 Batch size and flush timeout are configured in `pipeline`; the model must
 support the requested batch shapes. All anomaly inputs must be Gray8.
 

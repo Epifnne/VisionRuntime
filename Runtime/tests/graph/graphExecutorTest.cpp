@@ -1,6 +1,6 @@
 #include "graph/graphBuilder.hpp"
 #include "graph/graphExecutor.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/visionRuntime.hpp"
 
 #include <gtest/gtest.h>
 
@@ -88,7 +88,7 @@ TEST(GraphExecutorTest, ExecutesDiamondWithOneWorkerAndTypedValues) {
 	});
 	auto definition = std::move(builder).build(output.output());
 	ASSERT_TRUE(definition);
-	auto executor = vr::runtime::RuntimeFactory::createGraphExecutor(std::move(*definition));
+	auto executor = vr::runtime::VisionRuntime::createGraphExecutor(std::move(*definition));
 	ASSERT_TRUE(executor);
 	auto handle = executor.value()->submit(packet(7));
 	ASSERT_TRUE(handle);

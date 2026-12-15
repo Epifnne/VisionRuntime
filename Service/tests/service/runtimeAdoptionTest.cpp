@@ -1,6 +1,6 @@
 #include "service/visionService.hpp"
 #include "camera/fileSource.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/visionRuntime.hpp"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -80,14 +80,14 @@ private:
 
 core::Result<SessionPointer> makeSingleRuntime(
 	const visionService::profile::ProductProfile& profile, std::atomic_size_t& executions,
-	executor::FrameExecutionOptions<vision::AnomalyResult> options = {},
+	runtime::StreamSessionOptions<vision::AnomalyResult> options = {},
 	bool startBeforeAdoption = false) {
 	auto source = camera::FileSource::create({
 		.directory = profile.sources.front().directory.directory, .extensions = {".ppm"}});
 	if (!source) {
 		return core::Result<SessionPointer>::failure(source.status());
 	}
-	auto runtime = runtime::RuntimeFactory::createRuntime<vision::AnomalyResult>(
+	auto runtime = runtime::VisionRuntime::createStreamSession<vision::AnomalyResult>(
 		std::move(source).value(), std::make_unique<BusinessPipeline>(executions),
 		config::DeploymentConfig{.executor = {
 			.performancePolicy = config::PerformancePolicy::Serial}}, std::move(options));
@@ -100,8 +100,7 @@ core::Result<SessionPointer> makeSingleRuntime(
 			return core::Result<SessionPointer>::failure(started.status());
 		}
 	}
-	return core::Result<SessionPointer>::success(
-		visionService::session::adoptRuntime(std::move(runtime).value()));
+	return core::Result<SessionPointer>::success(std::move(runtime).value());
 }
 
 bool awaitIdle(visionService::VisionService& service) {
@@ -136,21 +135,20 @@ TEST(RuntimeAdoptionTest, SingleRuntimePreservesBusinessAndDeliversGuiResultsAcr
 			if (!source) {
 				return core::Result<SessionPointer>::failure(source.status());
 			}
-			executor::FrameExecutionOptions<vision::AnomalyResult> options;
+			runtime::StreamSessionOptions<vision::AnomalyResult> options;
 			options.completionCallback = [&](auto, const auto& result) {
 				EXPECT_TRUE(result);
 				++business;
 			};
 			options.resultObserver = [&](auto, const auto&, auto, const auto&) { ++originalObserver; };
-			auto runtime = runtime::RuntimeFactory::createRuntime<vision::AnomalyResult>(
+			auto runtime = runtime::VisionRuntime::createStreamSession<vision::AnomalyResult>(
 				std::move(source).value(), std::make_unique<BusinessPipeline>(executions, &activePipelines),
 				config::DeploymentConfig{.executor = {
 					.performancePolicy = config::PerformancePolicy::Serial}}, std::move(options));
 			if (!runtime) {
 				return core::Result<SessionPointer>::failure(runtime.status());
 			}
-			return core::Result<SessionPointer>::success(
-				visionService::session::adoptRuntime(std::move(runtime).value()));
+			return core::Result<SessionPointer>::success(std::move(runtime).value());
 		});
 	service.resultObserver = [&](auto, const auto& identity, auto, const auto& result) {
 		ASSERT_TRUE(result);
@@ -197,14 +195,14 @@ TEST(RuntimeAdoptionTest, MultiRuntimeUsesTheOriginalSourcesAndObservers) {
 				}
 				sources.push_back(std::move(source).value());
 			}
-			runtime::MultiCameraExecutionOptions<vision::AnomalyResult> options;
+			runtime::StreamSessionOptions<vision::AnomalyResult> options;
 			options.resultObserver = [&](auto, const auto&, auto, const auto&) { ++business; };
-			auto runtime = std::make_unique<runtime::MultiCameraSession<vision::AnomalyResult>>(
+			std::unique_ptr<IInspectionSession> runtime =
+				std::make_unique<runtime::StreamSession<vision::AnomalyResult>>(
 				std::move(sources),
-				std::make_unique<executor::SerialPipelineExecutor<vision::AnomalyResult>>(
+				std::make_shared<executor::SerialPipelineExecutor<vision::AnomalyResult>>(
 					std::make_unique<BusinessPipeline>(executions)), std::move(options));
-			return core::Result<SessionPointer>::success(
-				visionService::session::adoptRuntime(std::move(runtime)));
+			return core::Result<SessionPointer>::success(std::move(runtime));
 		});
 	service.resultObserver = [&](auto, const auto& identity, auto, const auto& result) {
 		ASSERT_TRUE(result);
@@ -284,7 +282,7 @@ TEST(RuntimeAdoptionTest, ThrowingBusinessCallbackDoesNotSuppressServiceObservat
 	ProductFixture product;
 	std::atomic_size_t executions{0}, business{0}, gui{0};
 	visionService::VisionService service([&](const auto& profile, auto&) {
-		executor::FrameExecutionOptions<vision::AnomalyResult> options;
+		runtime::StreamSessionOptions<vision::AnomalyResult> options;
 		options.completionCallback = [&](auto, const auto&) {
 			++business;
 			throw std::runtime_error("business callback failure");

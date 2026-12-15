@@ -11,7 +11,7 @@
 
 namespace visionRuntime::executor {
 
-template<typename ResultType>
+template<typename ResultType, typename InputType>
 class ExecutorTask;
 
 using TaskId = std::uint64_t;
@@ -72,7 +72,7 @@ public:
 	}
 
 private:
-	template<typename>
+	template<typename, typename>
 	friend class ExecutorTask;
 
 	TaskHandle(TaskId id, std::shared_ptr<detail::TaskSharedState<ResultType>> state)

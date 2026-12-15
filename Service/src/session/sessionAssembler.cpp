@@ -19,7 +19,7 @@
 #include "preprocess/frameNodes/toTensorNode.hpp"
 #include "preprocess/preprocessChain.hpp"
 #include "preprocess/tensorNodes/normalizeNode.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/visionRuntime.hpp"
 #include "vision/frame.hpp"
 
 #include <chrono>
@@ -354,7 +354,7 @@ core::Result<AssembledSession> SessionAssembler::assemble(
 	const auto maxBatchSize = profile.pipeline.maxBatchSize > 0
 		? profile.pipeline.maxBatchSize
 		: profile.sources.size();
-	auto executorResult = runtime::RuntimeFactory::createBatchExecutor<
+	auto executorResult = runtime::VisionRuntime::createBatchExecutor<
 		SessionResult>(
 		std::move(stagedPipeline), deployment.value(),
 		executor::BatchInferenceOptions{
@@ -366,7 +366,7 @@ core::Result<AssembledSession> SessionAssembler::assemble(
 			std::string(executorResult.status().message()));
 	}
 
-	runtime::MultiCameraExecutionOptions<SessionResult> options;
+	runtime::StreamSessionOptions<SessionResult> options;
 	options.faultPolicy = profile.pipeline.faultPolicy == "stopSession"
 		? executor::FaultPolicy::StopSession
 		: executor::FaultPolicy::ReportAndContinue;
@@ -396,10 +396,10 @@ core::Result<AssembledSession> SessionAssembler::assemble(
 				std::move(view).value());
 		}
 	};
-	assembled.session = adoptRuntime(std::make_unique<
-		runtime::MultiCameraSession<SessionResult>>(
+	assembled.session = std::make_unique<
+		runtime::StreamSession<SessionResult>>(
 		std::move(sources), std::move(executorResult).value(),
-		std::move(options)));
+		std::move(options));
 	assembled.streamBindings = std::move(streamBindings);
 
 	return core::Result<AssembledSession>::success(std::move(assembled));
@@ -442,7 +442,7 @@ core::Result<AssembledSession> SessionAssembler::bindRuntimeRetained(
 		assembled.cameraDevices.push_back(session->cameraDevice(index));
 		assembled.directTriggers.push_back(session->allowsDirectTrigger(index));
 	}
-	observers.frame = [&registry, bindings](std::uint32_t id, const vision::Frame& frame) {
+	observers.base.frame = [&registry, bindings](std::uint32_t id, const vision::Frame& frame) {
 		auto view = vision::Frame::create(frame.buffer(), frame.width(), frame.height(),
 			frame.pixelFormat(), frame.rowStride(), frame.metadata(), frame.byteOffset());
 		if (!view) {
@@ -455,7 +455,7 @@ core::Result<AssembledSession> SessionAssembler::bindRuntimeRetained(
 		}
 		registry.publishFrame((*bindings)[id].second, id, std::move(view).value());
 	};
-	auto observed = session->addObservers(std::move(observers));
+	auto observed = attachObservers(*session, std::move(observers));
 	if (!observed) {
 		return core::Result<AssembledSession>::failure(observed.status());
 	}

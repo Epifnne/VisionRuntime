@@ -16,7 +16,8 @@
 #include "preprocess/iPreProcessor.hpp"
 #include "preprocess/preprocessChain.hpp"
 #include "preprocess/tensorNodes/normalizeNode.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/streamSession.hpp"
+#include "runtime/visionRuntime.hpp"
 #include "vision/anomalyResult.hpp"
 
 #include <cmath>
@@ -46,13 +47,13 @@ struct AnomalyRuntimeOptions {
 		},
 	};
 	executor::CompletionCallback<vision::AnomalyResult> callback{};
-	executor::FrameExecutionOptions<vision::AnomalyResult> execution{};
+	StreamSessionOptions<vision::AnomalyResult> execution{};
 };
 
 class AnomalyPreset {
 public:
 	using Options = AnomalyRuntimeOptions;
-	using Session = RuntimeSession<vision::AnomalyResult>;
+	using Session = StreamSession<vision::AnomalyResult>;
 
 	[[nodiscard]] static core::Result<std::unique_ptr<Session>> create(Options options) {
 		if (!std::isfinite(options.threshold)) {
@@ -157,7 +158,7 @@ public:
 		if (options.callback) {
 			executionOptions.completionCallback = std::move(options.callback);
 		}
-		return RuntimeFactory::createRuntime(
+		return VisionRuntime::createStreamSession(
 			std::move(source), std::move(timedPipeline).value(), options.deployment,
 			std::move(executionOptions));
 	}
@@ -166,39 +167,35 @@ private:
 	[[nodiscard]] static core::Result<void> validateManifest(
 		const config::ModelManifest& manifest) {
 		if (manifest.inputs.size() != 1 || manifest.outputs.size() != 1) {
-			return invalidManifest(
-				"anomaly preset requires exactly one input and one output");
+			return core::Result<void>::failure(core::Status::error(
+				core::StatusCode::InvalidArgument,
+				"anomaly preset requires exactly one input and one output"));
 		}
 		const auto& input = manifest.inputs.front();
 		if (input.name.empty() || input.elementType != config::TensorElementType::Float32 ||
 			input.layout != config::TensorLayout::Nchw ||
 			input.shape.size() != 4 || input.shape[0] == 0 ||
 			input.shape[1] != 1 || input.shape[2] != 224 || input.shape[3] != 224) {
-			return invalidManifest(
-				"anomaly preset input must be Float32 NCHW [N,1,224,224]");
+			return core::Result<void>::failure(core::Status::error(
+				core::StatusCode::InvalidArgument,
+				"anomaly preset input must be Float32 NCHW [N,1,224,224]"));
 		}
 		const auto& output = manifest.outputs.front();
 		if (output.name.empty() ||
 			output.elementType != config::TensorElementType::Float32 ||
 			output.layout != config::TensorLayout::Scalar ||
 			output.shape != std::vector<std::size_t>{1}) {
-			return invalidManifest(
-				"anomaly preset output must be a Float32 scalar [1]");
+			return core::Result<void>::failure(core::Status::error(
+				core::StatusCode::InvalidArgument,
+				"anomaly preset output must be a Float32 scalar [1]"));
 		}
 		return core::Result<void>::success();
 	}
 
-	[[nodiscard]] static core::Result<void> invalidManifest(const char* message) {
-		auto status = core::Status::error(core::StatusCode::InvalidArgument, message);
-		logs::report(status);
-		return core::Result<void>::failure(std::move(status));
-	}
-
 	[[nodiscard]] static core::Result<std::unique_ptr<Session>> failure(
 		const char* message) {
-		auto status = core::Status::error(core::StatusCode::InvalidArgument, message);
-		logs::report(status);
-		return core::Result<std::unique_ptr<Session>>::failure(std::move(status));
+		return core::Result<std::unique_ptr<Session>>::failure(
+			core::Status::error(core::StatusCode::InvalidArgument, message));
 	}
 };
 

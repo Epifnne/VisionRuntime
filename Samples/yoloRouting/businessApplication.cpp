@@ -3,7 +3,7 @@
 #include "exports/productEntry.hpp"
 #include "../common/profileSupport.hpp"
 #include "pipeline/openCvPipelineBuilder.hpp"
-#include "runtime/runtimeFactory.hpp"
+#include "runtime/visionRuntime.hpp"
 
 #include <opencv2/imgcodecs.hpp>
 
@@ -93,7 +93,7 @@ core::Result<visionService::ProductApplication> createApplication(
 	auto built = builder.setAlgorithm(std::make_unique<AnnotatingAlgorithm>(
 		std::move(detector), output)).build();
 	if (!built) { return core::Result<Application>::failure(built.status()); }
-	executor::FrameExecutionOptions<InspectionResult> execution;
+	runtime::StreamSessionOptions<InspectionResult> execution;
 	execution.faultPolicy = profile.pipeline.faultPolicy == "stopSession"
 		? executor::FaultPolicy::StopSession : executor::FaultPolicy::ReportAndContinue;
 	execution.resultObserver = [state = state.value(), annotated](auto, const auto& identity,
@@ -134,13 +134,12 @@ core::Result<visionService::ProductApplication> createApplication(
 		auto published = state->set(summary);
 		if (!published) { logs::report(published.status()); }
 	};
-	auto runtime = runtime::RuntimeFactory::createRuntime<InspectionResult>(
+	auto runtime = runtime::VisionRuntime::createStreamSession<InspectionResult>(
 		std::move(source).value(),
 		std::make_unique<pipeline::OpenCvPipeline<InspectionResult>>(std::move(built).value()),
 		visionSample::deploymentOptions(profile), std::move(execution));
 	if (!runtime) { return core::Result<Application>::failure(runtime.status()); }
-	application.session = visionService::session::adoptProductRuntime<InspectionResult>(
-		std::move(runtime).value());
+	application.session = std::move(runtime).value();
 	return core::Result<Application>::success(std::move(application));
 }
 
