@@ -305,7 +305,6 @@ private:
 		std::shared_ptr<ExecutionScope> scope,
 		TaskDeadline deadline) noexcept {
 		const std::size_t groupIndex = activeGroupIndices_[0];
-		const auto& group = spec_.plan_->groups[groupIndex];
 		const auto startTime = Clock::now();
 
 		auto completeSingle = [this, slotIndex, groupIndex, startTime](
