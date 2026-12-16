@@ -2,38 +2,14 @@
 
 ## Current changes
 
-### Changed
+### Added
 
-- Redesign Runtime into four layers: `pipeline`/`graph`, `executor`,
-  `runtime::VisionRuntime` and `runtime::ISession`.
-- Add `executor::ExecutionScope`, generalized `IPipelineExecutor<Output, Input>`
-  / `IVisionPipeline<Output, Input>`, `ExecutorRegistry` and the intra-frame
-  multi-executor `NodeGroupExecutor`.
-- Add strongly typed `NodeGroup`-based `PartPipelineSpec` / `PartPipelineBuilder`
-  with `DetectionContribution` and `PartFrameResult`.
-- Add `VisionRuntime`, a long-lived host that creates executors and sessions and
-  keeps warm executors alive across sessions.
-- Add `ISession` with `StreamSession<T>` and `InspectionSession`. Inspection
-  grouping is delegated to `IAggregator`: `SimpleViewAggregator`,
-  `HierarchicalPartAggregator` and an optional two-phase cross-frame joint
-  compute hook.
-- Migrate Service (`SessionController`, `SessionAssembler`, `VisionService`),
-  Shell tests and all Samples to `ISession`; Service keeps only a typed anomaly
-  observer helper, `attachObservers`.
-- Rename `InspectionContext::slots` to `slotRecords` so Runtime headers compile
-  in translation units that include Qt.
-- Retain the event-inspection coordinator design: one coordinator thread,
-  bounded MPSC input, reserved completion capacity, absolute deadlines and a
-  bounded delivery outbox.
-
-### Removed
-
-- `RuntimeSession`, `MultiCameraSession`, `EventInspectionSession`,
-  `PartInspectionSession`, `RuntimeFactory`, `FrameExecutor` and the
-  `adopt*` Service adapters.
-
-### Tests
-
-- Cover executor scopes, node-group execution, aggregators, joint compute and
-  session lifecycle in Runtime tests.
-- Migrate Service, Shell and Sample tests to the new session API.
+- Add macOS (`Darwin`, `arm64`/`x86_64`) build support in `CMakeLists.txt` and
+  `macos-clang-debug` configure/build/test presets in `CMakePresets.json`.
+- Add macOS Hikrobot MVS (`MvCameraControl.framework` Universal) and OpenVINO
+  (`.dylib`, `@loader_path`) detection and deployment support.
+- Add `macos` platform support to `plugins.json`, `Shell`, `visionDesigner`,
+  design-kit publishing scripts, and the `macos-clang` GitHub Actions CI job
+  with Qt 6.10.1 (`clang_64`).
+- Document macOS Hikrobot MVS SDK and Qt 6.10.1 setup in `Thirdparty/README.md`
+  and `README.md`.

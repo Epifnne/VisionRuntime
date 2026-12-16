@@ -38,6 +38,22 @@
       }
     },
     {
+      "name": "macos-clang-debug",
+      "displayName": "macOS Clang Debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/Build/macOS-Clang",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "VISION_CAMERA_SDK": "NONE"
+      }
+    },
+    {
       "name": "windows-msvc-ci-debug",
       "displayName": "Windows MSVC CI Debug (Ninja)",
       "generator": "Ninja",
@@ -137,6 +153,11 @@
       "jobs": 4
     },
     {
+      "name": "macos-clang-debug",
+      "configurePreset": "macos-clang-debug",
+      "jobs": 4
+    },
+    {
       "name": "windows-msvc-2026",
       "configurePreset": "windows-msvc-2026",
       "jobs": 4
@@ -171,6 +192,13 @@
     {
       "name": "linux-gnu-debug",
       "configurePreset": "linux-gnu-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "macos-clang-debug",
+      "configurePreset": "macos-clang-debug",
       "output": {
         "outputOnFailure": true
       }

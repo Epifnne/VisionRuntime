@@ -60,7 +60,7 @@ Item {
 			for (var j = 0; j < devs.length; ++j) {
 				var plats = devs[j].platforms || [];
 				var label = devs[j].id;
-				if (plats.length > 0 && plats.length < 2) {
+				if (plats.length > 0 && plats.length < 3) {
 					label += "（仅 " + plats.join("/") + "）";
 				}
 				opts.push({ "id": devs[j].id, "label": label });

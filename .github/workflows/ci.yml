@@ -45,6 +45,36 @@ jobs:
       - name: Test
         run: ctest --preset linux-gnu-debug
 
+  macos-clang:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: seanmiddleditch/gha-setup-ninja@v5
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.1'
+          arch: clang_64
+          cache: true
+      - name: Bootstrap dependencies
+        run: >-
+          cmake
+          -DGIT_EXECUTABLE=git
+          -DTHIRDPARTY_DIRECTORY="${{ github.workspace }}/Thirdparty"
+          -P cmake/bootstrapDependencies.cmake
+      - name: Configure
+        run: >-
+          cmake --preset macos-clang-debug
+          -DVISION_BUILD_SERVICE=ON
+          -DVISION_BUILD_SAMPLES=ON
+          -DVISION_BUILD_SHELL=ON
+          -DVISION_BUILD_DESIGNER=ON
+      - name: Build
+        run: cmake --build --preset macos-clang-debug
+      - name: Publish Shell and Designer
+        run: cmake --build --preset macos-clang-debug --target publishShell publishDesigner
+      - name: Test
+        run: ctest --preset macos-clang-debug
+
   desktop-qt:
     runs-on: windows-latest
     strategy:

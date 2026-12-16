@@ -67,10 +67,11 @@ triggers. Supported inputs depend on the camera; see
 
 ## Build and Test
 
-Requires CMake 3.25+, a supported C++20 compiler (MSVC, MinGW, or Linux GCC), and
-the generator selected by the preset. Presets contain toolchain paths; adjust
-them for your installation. Dependencies live under `Thirdparty`; use the
-`bootstrapDependencies` target to download or verify pinned source dependencies.
+Requires CMake 3.25+, a supported C++20 compiler (MSVC, MinGW, Linux GCC, or
+macOS Apple Clang), and the generator selected by the preset. Presets contain
+toolchain paths; adjust them for your installation. Dependencies live under
+`Thirdparty`; use the `bootstrapDependencies` target to download or verify
+pinned source dependencies.
 
 ```powershell
 cmake --preset mingw-debug
@@ -78,7 +79,8 @@ cmake --build --preset mingw-debug
 ctest --preset mingw-debug
 ```
 
-Linux uses the `linux-gnu-debug` presets. Build output stays under `Build`.
+Linux uses `linux-gnu-debug` and macOS uses `macos-clang-debug`. Build output
+stays under `Build`.
 Optional features include `VISION_BUILD_SERVICE`, `VISION_BUILD_SAMPLES`,
 `VISION_BUILD_SHELL`, `VISION_BUILD_DESIGNER`, `VISION_BUILD_OPENVINO_PLUGIN`,
 `VISION_BUILD_TENSORRT_PLUGIN`, and `VISION_WITH_OPENCV_CUDA`.

@@ -18,13 +18,18 @@ function(vision_configure_backend_plugin targetName backendId)
 		set_property(TARGET ${targetName} APPEND PROPERTY LINK_DEPENDS
 			"${VISION_BACKEND_PLUGIN_SOURCE_DIR}/exports.map")
 	endif()
+	if(APPLE)
+		set(pluginRpath "@loader_path")
+	else()
+		set(pluginRpath "$ORIGIN")
+	endif()
 	set_target_properties(${targetName} PROPERTIES
 		PREFIX ""
 		OUTPUT_NAME "vision-backend-${backendId}"
 		CXX_VISIBILITY_PRESET hidden
 		VISIBILITY_INLINES_HIDDEN YES
-		BUILD_RPATH "$ORIGIN"
-		INSTALL_RPATH "$ORIGIN"
+		BUILD_RPATH "${pluginRpath}"
+		INSTALL_RPATH "${pluginRpath}"
 		BUILD_WITH_INSTALL_RPATH YES
 		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/${backendId}"
 		LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/${backendId}"

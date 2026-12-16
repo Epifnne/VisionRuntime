@@ -7,10 +7,11 @@
       "displayName": "OpenVINO",
       "pluginLibrary": {
         "windows": "vision-backend-openvino.dll",
-        "linux": "vision-backend-openvino.so"
+        "linux": "vision-backend-openvino.so",
+        "macos": "vision-backend-openvino.dylib"
       },
       "devices": [
-        { "id": "CPU", "platforms": ["windows", "linux"] },
+        { "id": "CPU", "platforms": ["windows", "linux", "macos"] },
         { "id": "GPU", "platforms": ["windows", "linux"] },
         { "id": "NPU", "platforms": ["linux"] }
       ]

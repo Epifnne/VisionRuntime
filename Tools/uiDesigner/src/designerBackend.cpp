@@ -333,6 +333,8 @@ void DesignerBackend::deriveEndpoints(const QString& profileJson) {
 	if (!product.isEmpty() && visionPackage::safeId(product)) {
 #ifdef Q_OS_WIN
 		const auto platform = QStringLiteral("windows");
+#elif defined(Q_OS_MACOS)
+		const auto platform = QStringLiteral("macos");
 #else
 		const auto platform = QStringLiteral("linux");
 #endif
@@ -746,12 +748,15 @@ bool DesignerBackend::publish(
 	}
 #ifdef Q_OS_WIN
 	const QString hostPlatform = QStringLiteral("windows");
+#elif defined(Q_OS_MACOS)
+	const QString hostPlatform = QStringLiteral("macos");
 #else
 	const QString hostPlatform = QStringLiteral("linux");
 #endif
 	const auto targetPlatform = platform.isEmpty() ? hostPlatform : platform;
 	if (targetPlatform != QLatin1String("windows")
-			&& targetPlatform != QLatin1String("linux")) {
+			&& targetPlatform != QLatin1String("linux")
+			&& targetPlatform != QLatin1String("macos")) {
 		setStatus(QStringLiteral("publish aborted: unknown platform %1")
 			.arg(targetPlatform));
 		return false;
@@ -887,9 +892,13 @@ bool DesignerBackend::publish(
 					"plugin directory not found: %1").arg(resolvedPlugins));
 			}
 		}
+		const auto libraryExtension = targetPlatform == QLatin1String("windows")
+			? QStringLiteral("dll")
+			: (targetPlatform == QLatin1String("macos")
+				? QStringLiteral("dylib")
+				: QStringLiteral("so"));
 		const auto libraryName = QStringLiteral("vision-backend-%1.%2")
-			.arg(backendId, targetPlatform == QLatin1String("windows")
-				? QStringLiteral("dll") : QStringLiteral("so"));
+			.arg(backendId, libraryExtension);
 		if (!QFileInfo::exists(binDirectory + QStringLiteral("/plugins/%1/%2")
 			.arg(backendId, libraryName))) {
 			setStatus(QStringLiteral("publish aborted: selected backend plugin is not present in the target runtime"));
@@ -1035,6 +1044,8 @@ QString DesignerBackend::runtimeTemplate(const QString& platform) const {
 QVariantList DesignerBackend::backendCatalog(const QString& platform) const {
 #ifdef Q_OS_WIN
 	const QString hostPlatform = QStringLiteral("windows");
+#elif defined(Q_OS_MACOS)
+	const QString hostPlatform = QStringLiteral("macos");
 #else
 	const QString hostPlatform = QStringLiteral("linux");
 #endif

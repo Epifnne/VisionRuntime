@@ -9,25 +9,47 @@ function(vision_add_hik_mvs_target)
 		set(hikMvsPlatformDirectory windows-x86_64)
 	elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
 		set(hikMvsPlatformDirectory linux-x86_64)
+	elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64|x86_64|amd64|AMD64)$")
+		set(hikMvsPlatformDirectory macos-universal)
 	else()
 		message(FATAL_ERROR
-			"Hikrobot MVS 4.8.1 is unavailable for "
+			"Hikrobot MVS is unavailable for "
 			"${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR}")
 	endif()
 	set(defaultHikMvsRoot
 		"${VISION_RUNTIME_REPOSITORY_DIRECTORY}/Thirdparty/hik-mvs/4.8.1")
 	set(HIK_MVS_ROOT "${defaultHikMvsRoot}" CACHE PATH
 		"Hikrobot MVS SDK root")
-	find_path(HIK_MVS_INCLUDE_DIRECTORY MvCameraControl.h
-		HINTS "${HIK_MVS_ROOT}"
-		PATH_SUFFIXES "${hikMvsPlatformDirectory}/include" include Development/Includes
-		NO_DEFAULT_PATH
-	)
-	find_library(HIK_MVS_LIBRARY NAMES MvCameraControl
-		HINTS "${HIK_MVS_ROOT}"
-		PATH_SUFFIXES "${hikMvsPlatformDirectory}/lib" Development/Libraries/win64 lib/64 lib
-		NO_DEFAULT_PATH
-	)
+	if(APPLE)
+		find_library(HIK_MVS_LIBRARY NAMES MvCameraControl
+			HINTS
+				"${HIK_MVS_ROOT}/${hikMvsPlatformDirectory}"
+				"${HIK_MVS_ROOT}"
+				"/Library/Frameworks"
+			PATH_SUFFIXES lib Frameworks
+			NO_DEFAULT_PATH
+		)
+		set(hikMvsHeaderHints "${HIK_MVS_ROOT}")
+		if(HIK_MVS_LIBRARY AND HIK_MVS_LIBRARY MATCHES "\\.framework$")
+			list(PREPEND hikMvsHeaderHints "${HIK_MVS_LIBRARY}")
+		endif()
+		find_path(HIK_MVS_INCLUDE_DIRECTORY MvCameraControl.h
+			HINTS ${hikMvsHeaderHints}
+			PATH_SUFFIXES Headers Versions/A/Headers "${hikMvsPlatformDirectory}/include" include
+			NO_DEFAULT_PATH
+		)
+	else()
+		find_path(HIK_MVS_INCLUDE_DIRECTORY MvCameraControl.h
+			HINTS "${HIK_MVS_ROOT}"
+			PATH_SUFFIXES "${hikMvsPlatformDirectory}/include" include Development/Includes
+			NO_DEFAULT_PATH
+		)
+		find_library(HIK_MVS_LIBRARY NAMES MvCameraControl
+			HINTS "${HIK_MVS_ROOT}"
+			PATH_SUFFIXES "${hikMvsPlatformDirectory}/lib" Development/Libraries/win64 lib/64 lib
+			NO_DEFAULT_PATH
+		)
+	endif()
 	set(hikMvsRuntimeDirectory "")
 	set(hikMvsRuntimeMissing FALSE)
 	if(WIN32)
@@ -36,20 +58,34 @@ function(vision_add_hik_mvs_target)
 		if(NOT EXISTS "${hikMvsRuntimeDirectory}/MvCameraControl.dll")
 			set(hikMvsRuntimeMissing TRUE)
 		endif()
+	elseif(APPLE AND HIK_MVS_LIBRARY AND HIK_MVS_LIBRARY MATCHES "\\.framework$")
+		set(hikMvsRuntimeDirectory "${HIK_MVS_LIBRARY}")
 	endif()
 	if(NOT HIK_MVS_INCLUDE_DIRECTORY OR NOT HIK_MVS_LIBRARY OR
 		hikMvsRuntimeMissing)
 		message(FATAL_ERROR
-			"HIK_MVS profile requires Hikrobot MVS 4.8.1 development files for "
-			"${hikMvsPlatformDirectory}. Add include/MvCameraControl.h and the platform "
-			"import/shared library and runtime under '${HIK_MVS_ROOT}', or set HIK_MVS_ROOT.")
+			"HIK_MVS profile requires Hikrobot MVS development files for "
+			"${hikMvsPlatformDirectory}. Install MVS_SDK_V4.7.0_Runtime.pkg on macOS "
+			"(or add include/MvCameraControl.h and the platform library under '${HIK_MVS_ROOT}'), "
+			"or set HIK_MVS_ROOT.")
 	endif()
-	add_library(VisionHikMvs UNKNOWN IMPORTED GLOBAL)
-	set_target_properties(VisionHikMvs PROPERTIES
-		IMPORTED_LOCATION "${HIK_MVS_LIBRARY}"
-		INTERFACE_INCLUDE_DIRECTORIES "${HIK_MVS_INCLUDE_DIRECTORY}"
-		VISION_HIK_MVS_RUNTIME_DIRECTORY "${hikMvsRuntimeDirectory}"
-	)
+	if(APPLE AND HIK_MVS_LIBRARY MATCHES "\\.framework$")
+		get_filename_component(hikMvsFrameworkParent "${HIK_MVS_LIBRARY}" DIRECTORY)
+		add_library(VisionHikMvs INTERFACE IMPORTED GLOBAL)
+		set_target_properties(VisionHikMvs PROPERTIES
+			INTERFACE_LINK_LIBRARIES "${HIK_MVS_LIBRARY}"
+			INTERFACE_INCLUDE_DIRECTORIES "${HIK_MVS_INCLUDE_DIRECTORY}"
+			INTERFACE_LINK_OPTIONS "-Wl,-rpath,${hikMvsFrameworkParent};-Wl,-rpath,/Library/Frameworks;-Wl,-rpath,@executable_path/../Frameworks;-Wl,-rpath,@executable_path"
+			VISION_HIK_MVS_RUNTIME_DIRECTORY "${hikMvsRuntimeDirectory}"
+		)
+	else()
+		add_library(VisionHikMvs UNKNOWN IMPORTED GLOBAL)
+		set_target_properties(VisionHikMvs PROPERTIES
+			IMPORTED_LOCATION "${HIK_MVS_LIBRARY}"
+			INTERFACE_INCLUDE_DIRECTORIES "${HIK_MVS_INCLUDE_DIRECTORY}"
+			VISION_HIK_MVS_RUNTIME_DIRECTORY "${hikMvsRuntimeDirectory}"
+		)
+	endif()
 	add_library(Vision::HikMvs ALIAS VisionHikMvs)
 endfunction()
 
@@ -62,6 +98,10 @@ function(vision_add_openvino_target)
 			set(openVinoPlatformDirectory windows-x86_64)
 		elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
 			set(openVinoPlatformDirectory linux-x86_64)
+		elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
+			set(openVinoPlatformDirectory macos-arm64)
+		elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+			set(openVinoPlatformDirectory macos-x86_64)
 		else()
 			message(FATAL_ERROR
 				"Set OpenVINO_DIR for the current platform: "

@@ -61,7 +61,7 @@ public:
 	/// package in \p targetDirectory (see Docs/clickToRunPackagePlan.md):
 	/// bin/ runtime (copied from the platform's release template), rewritten
 	/// products/<id>/profile.json with model/plugins/assets copied in, and a
-	/// platform entry script. \p platform is "windows" or "linux"; empty
+	/// platform entry script. \p platform is "windows", "linux", or "macos"; empty
 	/// selects the host platform.
 	Q_INVOKABLE bool publish(
 		const QString& targetDirectory, const QString& jsonText,

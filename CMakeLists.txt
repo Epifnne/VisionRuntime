@@ -11,8 +11,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY
 
 project(VisionRuntime VERSION 1.0.0 LANGUAGES CXX)
 
-if(NOT MINGW AND NOT MSVC AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-	message(FATAL_ERROR "VisionRuntime currently supports MSVC, MinGW, and Linux only")
+if(NOT MINGW AND NOT MSVC AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT APPLE)
+	message(FATAL_ERROR "VisionRuntime currently supports MSVC, MinGW, Linux, and macOS only")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)

@@ -150,7 +150,7 @@ else()
 		OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 	if(NOT "${CLI_EXE}" STREQUAL "")
 		file(WRITE "${stage}/run-cli.sh"
-			"#!/bin/sh\nset -eu\ncd -- \"$(dirname -- \"$0\")\"\nexec \"./runtimeTemplates/linux/${cliName}\" \"profiles/${SAMPLE}.json\" \"$@\"\n")
+			"#!/bin/sh\nset -eu\ncd -- \"$(dirname -- \"$0\")\"\nexec \"./runtimeTemplates/${PLATFORM}/${cliName}\" \"profiles/${SAMPLE}.json\" \"$@\"\n")
 		file(CHMOD "${stage}/run-cli.sh" PERMISSIONS
 			OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 	endif()

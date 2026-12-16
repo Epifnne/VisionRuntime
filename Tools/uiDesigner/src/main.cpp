@@ -182,6 +182,8 @@ int runSelfTest(visionDesigner::DesignerBackend& backend) {
 		QFile file(templateRoot + QStringLiteral("/plugins/openvino/vision-backend-openvino.")
 #ifdef Q_OS_WIN
 			+ QStringLiteral("dll"));
+#elif defined(Q_OS_MACOS)
+			+ QStringLiteral("dylib"));
 #else
 			+ QStringLiteral("so"));
 #endif
@@ -192,7 +194,7 @@ int runSelfTest(visionDesigner::DesignerBackend& backend) {
 		QFile file(templateRoot + QStringLiteral("/plugins/plugins.json"));
 		Q_UNUSED(file.open(QIODevice::WriteOnly));
 		file.write(R"({"backends":[{"id":"openvino","devices":[
-			{"id":"CPU","platforms":["windows","linux"]},
+			{"id":"CPU","platforms":["windows","linux","macos"]},
 			{"id":"NPU","platforms":["linux"]}]}]})");
 	}
 	QDir().mkpath(workDirectory + QStringLiteral("/model/pkg"));
@@ -234,6 +236,8 @@ int runSelfTest(visionDesigner::DesignerBackend& backend) {
 	QSettings settings(QStringLiteral("VisionRuntime"), QStringLiteral("visionDesigner"));
 #ifdef Q_OS_WIN
 	const auto settingsKey = QStringLiteral("runtimeTemplate/windows");
+#elif defined(Q_OS_MACOS)
+	const auto settingsKey = QStringLiteral("runtimeTemplate/macos");
 #else
 	const auto settingsKey = QStringLiteral("runtimeTemplate/linux");
 #endif
@@ -248,13 +252,7 @@ int runSelfTest(visionDesigner::DesignerBackend& backend) {
 				== QDir(bundledTemplate).absolutePath(),
 			QStringLiteral("bundled runtime overrides stale global setting"));
 	}
-	backend.setRuntimeTemplate(
-#ifdef Q_OS_WIN
-		QStringLiteral("windows"),
-#else
-		QStringLiteral("linux"),
-#endif
-		templateRoot);
+	backend.setRuntimeTemplate(platform, templateRoot);
 	check(backend.runtimeTemplate(platform) == templateRoot,
 		QStringLiteral("explicit runtime selection overrides bundled template"));
 	const auto publishRoot =
@@ -320,10 +318,10 @@ int runSelfTest(visionDesigner::DesignerBackend& backend) {
 	npuObject.insert(QStringLiteral("id"), QStringLiteral("npu-probe"));
 	const auto npuJson = QString::fromUtf8(
 		QJsonDocument(npuObject).toJson(QJsonDocument::Indented));
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
 	check(!backend.publish(
 			workDirectory + QStringLiteral("/publish-npu"), npuJson),
-		QStringLiteral("NPU device rejected on windows"));
+		QStringLiteral("NPU device rejected on non-Linux platform"));
 #else
 	check(backend.publish(
 			workDirectory + QStringLiteral("/publish-npu"), npuJson),

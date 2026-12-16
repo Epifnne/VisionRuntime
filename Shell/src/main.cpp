@@ -69,6 +69,8 @@ int main(int argc, char* argv[]) {
 		QString error;
 #ifdef Q_OS_WIN
 		const auto platform = QStringLiteral("windows");
+#elif defined(Q_OS_MACOS)
+		const auto platform = QStringLiteral("macos");
 #else
 		const auto platform = QStringLiteral("linux");
 #endif

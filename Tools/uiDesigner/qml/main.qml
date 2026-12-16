@@ -445,8 +445,8 @@ ApplicationWindow {
 		anchors.centerIn: parent
 		// Constrain the dialog so long paths never push it past the window.
 		width: Math.min(620, window.width - 40)
-		// "windows" or "linux"; drives template lookup and entry-script kind.
-		property string platform: "windows"
+		// "windows", "linux", or "macos"; drives template lookup and entry-script kind.
+		property string platform: Qt.platform.os === "osx" ? "macos" : (Qt.platform.os === "linux" ? "linux" : "windows")
 		property string targetFolder: ""
 
 		// Convert a FolderDialog file: URL to a native path. On Windows the
@@ -478,10 +478,11 @@ ApplicationWindow {
 				Layout.fillWidth: true
 				model: [
 					{ text: "Windows（windeployqt 自包含）", value: "windows" },
-					{ text: "Linux（目标机需预装 Qt 6.10+ 运行时）", value: "linux" }
+					{ text: "Linux（目标机需预装 Qt 6.10+ 运行时）", value: "linux" },
+					{ text: "macOS（目标机需预装 Qt 6.10+ 运行时）", value: "macos" }
 				]
 				textRole: "text"
-				currentIndex: publishDialog.platform === "linux" ? 1 : 0
+				currentIndex: publishDialog.platform === "macos" ? 2 : (publishDialog.platform === "linux" ? 1 : 0)
 				onActivated: publishDialog.platform = model[currentIndex].value
 				Component.onCompleted: publishDialog.platform = model[currentIndex].value
 			}
