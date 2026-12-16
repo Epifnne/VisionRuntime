@@ -103,6 +103,23 @@ public:
 			ready_.notify_all();
 		}
 	}
+	void emitStatus(core::Status status) {
+		camera::FrameCallback callback;
+		{
+			std::lock_guard lock(mutex_);
+			if (!callback_) {
+				return;
+			}
+			callback = callback_;
+			++callbacks_;
+		}
+		callback(core::Result<vision::Frame>::failure(std::move(status)));
+		{
+			std::lock_guard lock(mutex_);
+			--callbacks_;
+			ready_.notify_all();
+		}
+	}
 	bool awaitTriggers(std::size_t count) {
 		std::unique_lock lock(mutex_);
 		return ready_.wait_for(lock, 1s, [&] { return triggers_ >= count; });
@@ -1157,6 +1174,86 @@ TEST(InspectionSessionTest, SharedRuntimeExecutorStaysWarmAcrossSequentialInspec
 
 	EXPECT_EQ(invocations.load(), 2U);
 	runtime.shutdown(executor::StopMode::Graceful);
+}
+
+TEST(InspectionSessionTest, TerminalSourceFaultPropagatesRootCauseToInspectionContext) {
+	class ContextCapturingAggregator final : public runtime::IAggregator {
+	public:
+		ContextCapturingAggregator(
+			std::mutex& mutex,
+			std::condition_variable& ready,
+			std::optional<core::Status>& contextStatus,
+			std::optional<core::Status>& slotStatus)
+			: mutex_(mutex), ready_(ready),
+			  contextStatus_(contextStatus), slotStatus_(slotStatus) {}
+
+		void onSlotCompleted(std::uint64_t, runtime::CaptureSlot,
+			std::shared_ptr<const void>) override {}
+
+		std::pair<runtime::InspectionDecision, std::function<void()>>
+		finalize(const runtime::InspectionContext& context) override {
+			const auto status = context.status;
+			const auto slot = context.slotRecords.empty()
+				? core::Status::ok() : context.slotRecords[0].status;
+			return {runtime::InspectionDecision::Fault, [this, status, slot] {
+				{
+					std::lock_guard lock(mutex_);
+					contextStatus_ = status;
+					slotStatus_ = slot;
+				}
+				ready_.notify_all();
+			}};
+		}
+
+	private:
+		std::mutex& mutex_;
+		std::condition_variable& ready_;
+		std::optional<core::Status>& contextStatus_;
+		std::optional<core::Status>& slotStatus_;
+	};
+
+	std::mutex mutex;
+	std::condition_variable ready;
+	std::optional<core::Status> contextStatus;
+	std::optional<core::Status> slotStatus;
+
+	auto aggregator = std::make_shared<ContextCapturingAggregator>(
+		mutex, ready, contextStatus, slotStatus);
+	runtime::InspectionSession session(aggregator);
+
+	class OkPipeline final : public pipeline::IVisionPipeline<runtime::ViewDecision> {
+	public:
+		core::Result<runtime::ViewDecision> run(pipeline::PipelinePacket) override {
+			return core::Result<runtime::ViewDecision>::success(runtime::ViewDecision::Ok);
+		}
+	};
+
+	auto cameraDevice = std::make_unique<TestCamera>();
+	auto* rawCamera = cameraDevice.get();
+	auto source = camera::EventTriggerSource::create(std::move(cameraDevice));
+	ASSERT_TRUE(source);
+	auto exec = runtime::VisionRuntime::createSerialExecutor<runtime::ViewDecision>(
+		std::make_unique<OkPipeline>());
+	ASSERT_TRUE(exec);
+	ASSERT_TRUE(session.addCameraRoute<runtime::ViewDecision>(
+		0, std::move(source).value(), std::move(exec).value()));
+	ASSERT_TRUE(session.start());
+
+	auto id = session.beginInspection(101, {{0, 0}}, 2s);
+	ASSERT_TRUE(id);
+	rawCamera->emitStatus(
+		core::Status::error(core::StatusCode::Unavailable, "camera unplugged"));
+
+	{
+		std::unique_lock lock(mutex);
+		ASSERT_TRUE(ready.wait_for(lock, 2s, [&] { return contextStatus.has_value(); }));
+	}
+	session.wait();
+
+	ASSERT_TRUE(contextStatus.has_value());
+	EXPECT_EQ(contextStatus->code(), core::StatusCode::DataLoss);
+	ASSERT_TRUE(slotStatus.has_value());
+	EXPECT_EQ(slotStatus->code(), core::StatusCode::DataLoss);
 }
 
 } // namespace

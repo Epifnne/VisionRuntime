@@ -590,8 +590,7 @@ private:
 		}
 
 		if (stopRequested()) {
-			return finish(found, error(core::StatusCode::Cancelled,
-				"inspection stopped before all slots completed"));
+			return finish(found, stopStatus("inspection stopped before all slots completed"));
 		}
 		if (Clock::now() >= pending.deadline) {
 			return finish(found, error(core::StatusCode::DeadlineExceeded,
@@ -804,8 +803,7 @@ private:
 			--pending.pendingJointTasks;
 		}
 		if (stopRequested()) {
-			enqueue(finish(found, error(core::StatusCode::Cancelled,
-				"inspection stopped during joint compute")));
+			enqueue(finish(found, stopStatus("inspection stopped during joint compute")));
 		} else if (Clock::now() >= pending.deadline) {
 			enqueue(finish(found, error(core::StatusCode::DeadlineExceeded,
 				"inspection deadline expired during joint compute")));
@@ -814,9 +812,17 @@ private:
 		}
 	}
 
+	core::Status stopStatus(const char* cancelledMessage) const {
+		return terminalFault_ ? *terminalFault_
+			: error(core::StatusCode::Cancelled, cancelledMessage);
+	}
+
 	void handle(Fault& event) {
 		++summary_.frames.sourceFailures;
 		summary_.frames.lastError = event.status.toString();
+		if (!stopRequested() && !terminalFault_ && !event.status.isOk()) {
+			terminalFault_ = event.status;
+		}
 		enqueue(camera::SourceFault{
 			.sourceId = sourceIndex(event.cameraId),
 			.status = event.status,
@@ -912,8 +918,7 @@ private:
 				auto current = entry++;
 				if (stop || Clock::now() >= current->second.deadline) {
 					enqueue(finish(current, stop
-						? error(core::StatusCode::Cancelled,
-							"inspection cancelled before all slots completed")
+						? stopStatus("inspection cancelled before all slots completed")
 						: error(core::StatusCode::DeadlineExceeded,
 							"inspection timed out waiting for slots")));
 				} else {
@@ -1056,6 +1061,7 @@ private:
 	std::atomic_int stopLevel_{0};
 	std::atomic_bool running_{false};
 	std::atomic_bool producersStopped_{false};
+	std::optional<core::Status> terminalFault_;
 	bool started_ = false;
 	bool joined_ = false;
 	inline static thread_local Impl* activeCoordinator_ = nullptr;
