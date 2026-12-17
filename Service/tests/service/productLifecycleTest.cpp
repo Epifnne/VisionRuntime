@@ -673,4 +673,65 @@ TEST(ProductLifecycleTest, ScalarProductWithoutSeparateWorkersNeedsNoLifecycleHo
 	service.shutdown();
 }
 
+TEST(ProductLifecycleTest, MutexAtomicSharedPtrDestroysDisplacedValueOutsideLock) {
+	using visionService::detail::MutexAtomicSharedPtr;
+
+	MutexAtomicSharedPtr<int> slot;
+	EXPECT_EQ(slot.load(), nullptr);
+
+	bool destroyed = false;
+	std::shared_ptr<int> observedDuringDestroy;
+	auto first = std::shared_ptr<int>(new int(1), [&](int* ptr) {
+		// Re-entering load() from the displaced pointer's deleter would
+		// deadlock if store() destroyed the old shared_ptr while holding mutex_.
+		observedDuringDestroy = slot.load();
+		destroyed = true;
+		delete ptr;
+	});
+	auto second = std::make_shared<int>(2);
+
+	slot.store(std::move(first));
+	ASSERT_NE(slot.load(), nullptr);
+	EXPECT_EQ(*slot.load(), 1);
+
+	slot.store(second);
+	EXPECT_TRUE(destroyed);
+	EXPECT_EQ(observedDuringDestroy, second);
+	EXPECT_EQ(slot.load(), second);
+
+	auto exchanged = slot.exchange(nullptr);
+	EXPECT_EQ(exchanged, second);
+	EXPECT_EQ(slot.load(), nullptr);
+}
+
+TEST(ProductLifecycleTest, MutexAtomicSharedPtrSupportsConcurrentLoadStoreExchange) {
+	using visionService::detail::MutexAtomicSharedPtr;
+
+	MutexAtomicSharedPtr<int> slot(std::make_shared<int>(0));
+	std::atomic_bool stop{false};
+
+	std::thread reader([&] {
+		while (!stop.load(std::memory_order_relaxed)) {
+			auto current = slot.load();
+			if (current) {
+				EXPECT_GE(*current, 0);
+			}
+		}
+	});
+
+	for (int i = 1; i <= 500; ++i) {
+		if ((i % 2) == 0) {
+			slot.store(std::make_shared<int>(i));
+		} else {
+			auto previous = slot.exchange(std::make_shared<int>(i));
+			EXPECT_NE(previous, nullptr);
+		}
+	}
+	slot.store(nullptr);
+	stop.store(true, std::memory_order_relaxed);
+	reader.join();
+
+	EXPECT_EQ(slot.load(), nullptr);
+}
+
 } // namespace

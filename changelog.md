@@ -2,14 +2,12 @@
 
 ## Current changes
 
-### Added
+### Fixed
 
-- Add macOS (`Darwin`, `arm64`/`x86_64`) build support in `CMakeLists.txt` and
-  `macos-clang-debug` configure/build/test presets in `CMakePresets.json`.
-- Add macOS Hikrobot MVS (`MvCameraControl.framework` Universal) and OpenVINO
-  (`.dylib`, `@loader_path`) detection and deployment support.
-- Add `macos` platform support to `plugins.json`, `Shell`, `visionDesigner`,
-  design-kit publishing scripts, and the `macos-clang` GitHub Actions CI job
-  with Qt 6.10.1 (`clang_64`).
-- Document macOS Hikrobot MVS SDK and Qt 6.10.1 setup in `Thirdparty/README.md`
-  and `README.md`.
+- Guard `VisionService` atomic `std::shared_ptr` members (`productWork_` and
+  `admission_`) with `__cpp_lib_atomic_shared_ptr`, falling back to a
+  mutex-protected `MutexAtomicSharedPtr` wrapper on standard libraries without
+  C++20 `std::atomic<std::shared_ptr<T>>` support (such as Apple Clang libc++).
+- Add unit tests in `Service/tests/service/productLifecycleTest.cpp` covering
+  outside-lock destruction and concurrent `load`/`store`/`exchange` behavior
+  for `MutexAtomicSharedPtr`.

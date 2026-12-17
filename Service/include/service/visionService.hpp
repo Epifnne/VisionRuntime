@@ -16,16 +16,77 @@
 #include "session/sessionAssembler.hpp"
 #include "exports/productApplication.hpp"
 
-#include <filesystem>
 #include <atomic>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+#include <version>
 
 namespace visionService {
+
+namespace detail {
+
+template<typename T>
+class MutexAtomicSharedPtr {
+public:
+	MutexAtomicSharedPtr() noexcept = default;
+	explicit MutexAtomicSharedPtr(std::shared_ptr<T> desired) noexcept
+		: value_(std::move(desired)) {}
+
+	MutexAtomicSharedPtr(const MutexAtomicSharedPtr&) = delete;
+	MutexAtomicSharedPtr& operator=(const MutexAtomicSharedPtr&) = delete;
+	MutexAtomicSharedPtr(MutexAtomicSharedPtr&&) = delete;
+	MutexAtomicSharedPtr& operator=(MutexAtomicSharedPtr&&) = delete;
+
+	[[nodiscard]] std::shared_ptr<T> load(
+		std::memory_order = std::memory_order_seq_cst) const noexcept {
+		std::lock_guard lock(mutex_);
+		return value_;
+	}
+
+	void store(
+		std::shared_ptr<T> desired,
+		std::memory_order = std::memory_order_seq_cst) noexcept {
+		// Release the replaced pointer outside the lock so custom deleters or
+		// destructors cannot re-enter this lock or invert lock ordering.
+		std::shared_ptr<T> previous;
+		{
+			std::lock_guard lock(mutex_);
+			previous = std::move(value_);
+			value_ = std::move(desired);
+		}
+	}
+
+	[[nodiscard]] std::shared_ptr<T> exchange(
+		std::shared_ptr<T> desired,
+		std::memory_order = std::memory_order_seq_cst) noexcept {
+		std::shared_ptr<T> previous;
+		{
+			std::lock_guard lock(mutex_);
+			previous = std::move(value_);
+			value_ = std::move(desired);
+		}
+		return previous;
+	}
+
+private:
+	mutable std::mutex mutex_;
+	std::shared_ptr<T> value_;
+};
+
+#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
+template<typename T>
+using AtomicSharedPtr = std::atomic<std::shared_ptr<T>>;
+#else
+template<typename T>
+using AtomicSharedPtr = MutexAtomicSharedPtr<T>;
+#endif
+
+} // namespace detail
 
 namespace serviceCamera = visionService::camera;
 
@@ -86,8 +147,8 @@ private:
 	ProductApplicationFactory applicationFactory_;
 	std::unique_ptr<exports::BusinessExports> productExports_;
 	std::unique_ptr<session::IInspectionSession> pendingSession_;
-	std::atomic<std::shared_ptr<IProductWorkLifecycle>> productWork_;
-	std::atomic<std::shared_ptr<endpoints::OperationAdmission>> admission_;
+	detail::AtomicSharedPtr<IProductWorkLifecycle> productWork_;
+	detail::AtomicSharedPtr<endpoints::OperationAdmission> admission_;
 	/// Only external load/recover/shutdown paths take this lock, never handlers.
 	std::mutex lifecycleMutex_;
 	/// Serializes core start with closing admission and signalling core stop.
