@@ -108,6 +108,11 @@ nodes, validates the requested rate against native limits, and uses camera
 acquisition start/stop commands without tearing down leased stream buffers
 between windows. Unsupported native rates also select software timing.
 
+On MVS, closing a native window drains the active SDK read, stops exposures,
+and waits for the last frame callback to return before the next window can
+open. A callback may call `requestStop()` even while the window is closing.
+It must not wait for the window control operation to finish.
+
 Timed sources capture immediately by default. C++ callers can set
 `TimedTriggerSourceOptions::startPaused` to arm without exposures and use
 `beginCapture()`/`endCapture()` for repeated workpiece windows. These blocking

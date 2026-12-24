@@ -1,5 +1,6 @@
 #include "camera/device/hikrobotMvsCameraDevice.hpp"
 #include "hikrobotMvsImageRotation.hpp"
+#include "hikrobotMvsReceiveGate.hpp"
 
 #include "core/status.hpp"
 #include "core/tensorBuffer.hpp"
@@ -12,7 +13,6 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdint>
 #include <iomanip>
 #include <limits>
@@ -472,11 +472,9 @@ public:
 		}
 		nativeTimed_ = timed;
 		grabbingStarted_ = !timed;
-		stopSource_ = std::stop_source{};
-		running_ = true;
 		try {
 			worker_ = std::jthread([this, callback = std::move(callback),
-				stopToken = stopSource_.get_token()](std::stop_token) mutable {
+				stopToken = receiveGate_.stopToken()](std::stop_token) mutable {
 				run(stopToken, callback);
 			});
 		} catch (...) {
@@ -491,12 +489,13 @@ public:
 		}
 		acquisitionMode_ = acquisition.mode;
 		started_ = true;
+		running_ = true;
 		return core::Result<void>::success();
 	}
 
 	[[nodiscard]] core::Result<void> setTimedCaptureEnabled(bool enabled) {
 		std::scoped_lock lock(lifecycleMutex_);
-		if (!nativeTimed_ || !started_ || !running_ || stopSource_.stop_requested()) {
+		if (!nativeTimed_ || !started_ || !running_ || receiveGate_.stopToken().stop_requested()) {
 			return core::Result<void>::failure(error(core::StatusCode::InvalidState,
 				"native timed capture requires a healthy prepared MVS device"));
 		}
@@ -504,33 +503,40 @@ public:
 			return core::Result<void>::success();
 		}
 		int status;
-		if (enabled && !grabbingStarted_) {
+		if (!enabled) {
+			status = receiveGate_.pause([this] {
+				return MV_CC_SetCommandValue(device_->handle(), "AcquisitionStop");
+			});
+		} else if (!grabbingStarted_) {
 			status = MV_CC_StartGrabbing(device_->handle());
 			if (status == MV_OK) {
 				grabbingStarted_ = true;
 			}
 		} else {
-			if (enabled) {
-				status = MV_CC_ClearImageBuffer(device_->handle());
-				if (status != MV_OK) {
-					return core::Result<void>::failure(mvsError("clear timed capture buffers", status));
-				}
+			status = MV_CC_ClearImageBuffer(device_->handle());
+			if (status != MV_OK) {
+				return core::Result<void>::failure(mvsError("clear timed capture buffers", status));
 			}
-			status = MV_CC_SetCommandValue(device_->handle(),
-				enabled ? "AcquisitionStart" : "AcquisitionStop");
+			status = MV_CC_SetCommandValue(device_->handle(), "AcquisitionStart");
 		}
 		if (status != MV_OK) {
+			if (!enabled) {
+				receiveGate_.resume();
+			}
 			return core::Result<void>::failure(mvsError("change native capture window", status));
 		}
 		nativeCapturing_ = enabled;
-		grabbingReady_.notify_all();
+		if (enabled) {
+			receiveGate_.resume();
+		}
 		return core::Result<void>::success();
 	}
 
 	void requestStop() noexcept {
-		std::scoped_lock lock(lifecycleMutex_);
-		stopSource_.request_stop();
-		grabbingReady_.notify_all();
+		// Only a successfully started device consumes its single stop state.
+		if (running_) {
+			receiveGate_.requestStop();
+		}
 	}
 
 	void wait() noexcept {
@@ -630,12 +636,17 @@ private:
 		bool hasPreviousFrame = false;
 		try {
 		{
-			std::unique_lock lock(lifecycleMutex_);
-			grabbingReady_.wait(lock, [&] {
-				return grabbingStarted_ || stopToken.stop_requested();
-			});
+			// Wait for startAcquisition to publish running_ before any callback.
+			std::scoped_lock started(lifecycleMutex_);
 		}
 		while (!stopToken.stop_requested()) {
+			std::unique_lock<std::mutex> receive;
+			if (nativeTimed_) {
+				receive = receiveGate_.acquire();
+				if (!receive) {
+					break;
+				}
+			}
 			MV_FRAME_OUT sdkFrame{};
 			const auto timeout = static_cast<unsigned int>(options_.frameTimeout.count());
 			const auto status = MV_CC_GetImageBuffer(
@@ -644,6 +655,7 @@ private:
 				if (isTimeout(status)) {
 					continue;
 				}
+				receive = {};
 				invoke(callback, core::Result<vision::Frame>::failure(
 					mvsError("MV_CC_GetImageBuffer", status)));
 				break;
@@ -663,7 +675,13 @@ private:
 			metadata.capturedAt = std::chrono::steady_clock::now();
 			auto frame = makeFrame(sdkFrame, metadata);
 			const bool failed = !frame;
-			invoke(callback, std::move(frame));
+			if (nativeTimed_) {
+				receiveGate_.deliver(std::move(receive), [&]() noexcept {
+					invoke(callback, std::move(frame));
+				});
+			} else {
+				invoke(callback, std::move(frame));
+			}
 			if (failed) {
 				break;
 			}
@@ -695,8 +713,7 @@ private:
 	std::shared_ptr<DeviceState> device_;
 	std::mutex waitMutex_;
 	mutable std::mutex lifecycleMutex_;
-	std::condition_variable grabbingReady_;
-	std::stop_source stopSource_;
+	detail::MvsReceiveGate receiveGate_;
 	std::jthread worker_;
 	std::atomic_bool running_ = false;
 	AcquisitionMode acquisitionMode_ = AcquisitionMode::Continuous;
