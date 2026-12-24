@@ -179,6 +179,13 @@ target_include_directories(cameraDeviceContractTest PRIVATE ${PROJECT_SOURCE_DIR
 target_link_libraries(cameraDeviceContractTest PRIVATE GTest::gtest_main)
 gtest_discover_tests(cameraDeviceContractTest)
 
+add_executable(hikrobotMvsReceiveGateTest
+	camera/hikrobotMvsReceiveGateTest.cpp
+)
+target_include_directories(hikrobotMvsReceiveGateTest PRIVATE ${PROJECT_SOURCE_DIR}/Runtime/src)
+target_link_libraries(hikrobotMvsReceiveGateTest PRIVATE GTest::gtest_main)
+gtest_discover_tests(hikrobotMvsReceiveGateTest PROPERTIES TIMEOUT 15)
+
 if(VISION_CAMERA_SDK STREQUAL "HIK_MVS")
 	add_executable(hikrobotMvsImageRotationTest
 		camera/hikrobotMvsImageRotationTest.cpp

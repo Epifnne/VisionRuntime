@@ -4,10 +4,8 @@
 
 ### Fixed
 
-- Guard `VisionService` atomic `std::shared_ptr` members (`productWork_` and
-  `admission_`) with `__cpp_lib_atomic_shared_ptr`, falling back to a
-  mutex-protected `MutexAtomicSharedPtr` wrapper on standard libraries without
-  C++20 `std::atomic<std::shared_ptr<T>>` support (such as Apple Clang libc++).
-- Add unit tests in `Service/tests/service/productLifecycleTest.cpp` covering
-  outside-lock destruction and concurrent `load`/`store`/`exchange` behavior
-  for `MutexAtomicSharedPtr`.
+- Suspend Hikrobot MVS reads between native timed capture windows so the
+  next window can clear the SDK buffer without racing a polling receiver.
+- Let stop requests proceed while a window closes, even during an SDK read.
+- Finish the previous frame callback before reopening capture. Add regression
+  tests for paused reads, concurrent stop requests, and delayed delivery.
