@@ -56,9 +56,12 @@ struct TimedTriggerSourceOptions {
 	std::chrono::milliseconds responseTimeout{1000};
 	// Arm without capturing; beginCapture()/endCapture() control reusable windows.
 	bool startPaused = false;
+	// Require isolated native windows. Never fall back to software triggers.
+	bool requireWorkpieceIsolation = false;
 
 	[[nodiscard]] bool isValid() const noexcept {
-		return triggerInterval.count() >= 0 && responseTimeout.count() > 0;
+		return triggerInterval.count() >= 0 && responseTimeout.count() > 0 &&
+			(!requireWorkpieceIsolation || triggerInterval.count() > 0);
 	}
 };
 

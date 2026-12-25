@@ -78,10 +78,13 @@ public:
 			core::StatusCode::Unsupported, "zero interval uses software triggering"));
 		if (options_.triggerInterval.count() > 0) {
 			nativeTiming_ = true;
-			acquired = device_->startTimedAcquisition(
-				1000.0 / static_cast<double>(options_.triggerInterval.count()), onFrame);
+			const auto rate = 1000.0 / static_cast<double>(options_.triggerInterval.count());
+			acquired = options_.requireWorkpieceIsolation
+				? device_->startIsolatedTimedAcquisition(rate, onFrame)
+				: device_->startTimedAcquisition(rate, onFrame);
 		}
-		if (!acquired && acquired.status().code() == core::StatusCode::Unsupported) {
+		if (!acquired && !options_.requireWorkpieceIsolation &&
+			acquired.status().code() == core::StatusCode::Unsupported) {
 			nativeTiming_ = false;
 			logs::info(acquired.status().toString() + "; using timed software triggers");
 			acquired = device_->capabilities().supportsSoftwareTrigger
@@ -93,6 +96,7 @@ public:
 					"camera supports neither native timed capture nor software triggering"));
 		}
 		if (!acquired) {
+			nativeTiming_ = false;
 			{
 				std::scoped_lock stateLock(stateMutex_);
 				stopRequested_ = true;
@@ -216,6 +220,10 @@ private:
 		try {
 			std::unique_lock lock(stateMutex_);
 			stateReady_.wait(lock, [this] { return activated_ || stopRequested_; });
+			// Failed preparation leaves the device unstarted and available for retry.
+			if (!activated_) {
+				return;
+			}
 			auto nextTrigger = std::chrono::steady_clock::now();
 			auto generation = windowGeneration_;
 			while (!stopRequested_ && !terminal_) {

@@ -1,9 +1,12 @@
 #pragma once
 
+#include "camera/cameraReceiveGate.hpp"
 #include "camera/cameraSourceOptions.hpp"
 #include "camera/eventTriggerSource.hpp"
 #include "camera/cameraTypes.hpp"
 #include "camera/frameSourceConfig.hpp"
 #include "camera/frameSourceFactory.hpp"
 #include "camera/hardwareTriggerSource.hpp"
+#include "camera/iCameraDevice.hpp"
 #include "camera/iFrameSource.hpp"
+#include "camera/timedTriggerSource.hpp"

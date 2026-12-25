@@ -84,3 +84,13 @@ TEST(TimedTriggerSourceOptionsTest, ValidatesIntervalAndResponseTimeout) {
 		.responseTimeout = 0ms,
 	}.isValid()));
 }
+
+TEST(TimedTriggerSourceOptionsTest, IsolationRequiresPositiveNativePeriod) {
+	using namespace std::chrono_literals;
+	visionRuntime::camera::TimedTriggerSourceOptions options;
+	EXPECT_FALSE(options.requireWorkpieceIsolation);
+	options.requireWorkpieceIsolation = true;
+	EXPECT_TRUE(options.isValid());
+	options.triggerInterval = 0ms;
+	EXPECT_FALSE(options.isValid());
+}
