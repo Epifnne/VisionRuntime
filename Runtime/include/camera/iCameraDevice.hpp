@@ -11,6 +11,8 @@
 #include "camera/frameCallback.hpp"
 #include "core/status.hpp"
 
+#include <utility>
+
 namespace visionRuntime::camera {
 
 /**
@@ -49,6 +51,28 @@ public:
 	 */
 	virtual core::Result<void> startTimedAcquisition(
 		double frameRate, FrameCallback callback);
+
+	/**
+	 * Require workpiece isolation before preparing native timed windows.
+	 * A device advertising supportsWorkpieceIsolation guarantees this for
+	 * every successful native start, including startTimedAcquisition().
+	 * Closing drains reads and frame delivery. Before reopening, the adapter
+	 * discards stale frames so none can be delivered in the next window.
+	 * This does not wait for downstream processing or retained frame leases.
+	 * Never fall back to an unisolated mode when this requirement is set.
+	 */
+	[[nodiscard]] core::Result<void> startIsolatedTimedAcquisition(
+		double frameRate, FrameCallback callback) {
+		if (!capabilities().supportsWorkpieceIsolation) {
+			return core::Result<void>::failure(core::Status::error(
+				core::StatusCode::Unsupported,
+				"camera does not support isolated workpiece capture windows"));
+		}
+		return startTimedAcquisition(frameRate, std::move(callback));
+	}
+
+	// Serialize these blocking controls outside callbacks. A callback may
+	// request stop, but must not wait for a window transition.
 	virtual core::Result<void> setTimedCaptureEnabled(bool enabled);
 
 	/**

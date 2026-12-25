@@ -13,6 +13,7 @@ struct CameraCapabilities {
 bool supportsHardwareTrigger;
 bool supportsSdkBufferLease;
 bool supportsUserBuffers;
+bool supportsWorkpieceIsolation;
 };
 
 struct NoCamera {};
@@ -26,7 +27,8 @@ static constexpr std::string_view cameraName = "@VISION_CAMERA_NAME@";
 static constexpr CameraCapabilities cameraCapabilities{
 @VISION_CAMERA_SUPPORTS_HARDWARE_TRIGGER@,
 @VISION_CAMERA_SUPPORTS_SDK_BUFFER_LEASE@,
-@VISION_CAMERA_SUPPORTS_USER_BUFFERS@
+@VISION_CAMERA_SUPPORTS_USER_BUFFERS@,
+@VISION_CAMERA_SUPPORTS_WORKPIECE_ISOLATION@
 };
 };
 

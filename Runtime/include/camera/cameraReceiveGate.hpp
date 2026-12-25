@@ -5,10 +5,16 @@
 #include <mutex>
 #include <stop_token>
 
-namespace visionRuntime::camera::detail {
+namespace visionRuntime::camera {
 
-// One receiver per single-use device. Window controls are serialized externally.
-class MvsReceiveGate {
+/**
+ * Single receiver, initially paused. Serialize pause/resume on the control
+ * thread. Resume only after the adapter has discarded stale buffers and
+ * successfully started the window. Stop is permanent and callback-safe.
+ * Keep the read lock through frame construction. Drop it on timeout or
+ * transfer it to deliver() for a callback. Never pause from that callback.
+ */
+class CameraReceiveGate {
 public:
 	[[nodiscard]] std::stop_token stopToken() const noexcept {
 		return stopSource_.get_token();
@@ -42,7 +48,7 @@ public:
 	}
 
 	template<class StopAcquisition>
-	[[nodiscard]] int pause(StopAcquisition stopAcquisition) {
+	auto pause(StopAcquisition stopAcquisition) {
 		// Close admission before draining so a polling receiver cannot starve us.
 		enabled_ = false;
 		{
@@ -50,9 +56,11 @@ public:
 		}
 		// Stop exposures promptly, then finish the previous window's callback
 		// before allowing another window to open.
-		const int status = stopAcquisition();
-		delivering_.wait(true);
-		return status;
+		struct DeliveryDrain {
+			std::atomic_bool& active;
+			~DeliveryDrain() { active.wait(true); }
+		} drain{delivering_};
+		return stopAcquisition();
 	}
 
 	void resume() {
@@ -71,4 +79,4 @@ private:
 	std::atomic_bool delivering_ = false;
 };
 
-} // namespace visionRuntime::camera::detail
+} // namespace visionRuntime::camera

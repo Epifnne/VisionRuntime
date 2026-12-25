@@ -1,4 +1,4 @@
-#include "camera/device/hikrobotMvsReceiveGate.hpp"
+#include "camera/cameraReceiveGate.hpp"
 
 #include <gtest/gtest.h>
 
@@ -11,10 +11,10 @@
 namespace {
 
 using namespace std::chrono_literals;
-using visionRuntime::camera::detail::MvsReceiveGate;
+using visionRuntime::camera::CameraReceiveGate;
 
-TEST(HikrobotMvsReceiveGateTest, StopWakesReceiverBeforeFirstWindow) {
-	MvsReceiveGate gate;
+TEST(CameraReceiveGateTest, StopWakesReceiverBeforeFirstWindow) {
+	CameraReceiveGate gate;
 	std::promise<bool> acquired;
 	auto result = acquired.get_future();
 	std::jthread receiver([&] {
@@ -29,8 +29,8 @@ TEST(HikrobotMvsReceiveGateTest, StopWakesReceiverBeforeFirstWindow) {
 	EXPECT_FALSE(result.get());
 }
 
-TEST(HikrobotMvsReceiveGateTest, PauseDrainsActiveReadAndBlocksUntilReopen) {
-	MvsReceiveGate gate;
+TEST(CameraReceiveGateTest, PauseDrainsActiveReadAndBlocksUntilReopen) {
+	CameraReceiveGate gate;
 	gate.resume();
 	auto read = gate.acquire();
 	ASSERT_TRUE(read.owns_lock());
@@ -59,15 +59,15 @@ TEST(HikrobotMvsReceiveGateTest, PauseDrainsActiveReadAndBlocksUntilReopen) {
 	}
 }
 
-TEST(HikrobotMvsReceiveGateTest, StoppedReceiverCannotStartAnotherRead) {
-	MvsReceiveGate gate;
+TEST(CameraReceiveGateTest, StoppedReceiverCannotStartAnotherRead) {
+	CameraReceiveGate gate;
 	gate.resume();
 	gate.requestStop();
 	EXPECT_FALSE(gate.acquire().owns_lock());
 }
 
-TEST(HikrobotMvsReceiveGateTest, StopDoesNotWaitForReadOrWindowClose) {
-	MvsReceiveGate gate;
+TEST(CameraReceiveGateTest, StopDoesNotWaitForReadOrWindowClose) {
+	CameraReceiveGate gate;
 	gate.resume();
 	auto read = gate.acquire();
 	ASSERT_TRUE(read.owns_lock());
@@ -89,8 +89,8 @@ TEST(HikrobotMvsReceiveGateTest, StopDoesNotWaitForReadOrWindowClose) {
 	EXPECT_EQ(pause.get(), 0);
 }
 
-TEST(HikrobotMvsReceiveGateTest, ReopenCannotOvertakeOldFrameDelivery) {
-	MvsReceiveGate gate;
+TEST(CameraReceiveGateTest, ReopenCannotOvertakeOldFrameDelivery) {
+	CameraReceiveGate gate;
 	gate.resume();
 	std::promise<void> handingOff;
 	std::promise<void> allowDelivery;
@@ -128,8 +128,8 @@ TEST(HikrobotMvsReceiveGateTest, ReopenCannotOvertakeOldFrameDelivery) {
 	EXPECT_TRUE(gate.stopToken().stop_requested());
 }
 
-TEST(HikrobotMvsReceiveGateTest, CallbackCanRequestStopDuringClose) {
-	MvsReceiveGate gate;
+TEST(CameraReceiveGateTest, CallbackCanRequestStopDuringClose) {
+	CameraReceiveGate gate;
 	gate.resume();
 	auto read = gate.acquire();
 	ASSERT_TRUE(read.owns_lock());
@@ -147,6 +147,22 @@ TEST(HikrobotMvsReceiveGateTest, CallbackCanRequestStopDuringClose) {
 	});
 	EXPECT_EQ(close.get(), 0);
 	EXPECT_TRUE(gate.stopToken().stop_requested());
+}
+
+TEST(CameraReceiveGateTest, PreservesAdapterStatusAndSupportsVoidStop) {
+	enum class DeviceStatus { Busy };
+	CameraReceiveGate gate;
+	gate.resume();
+	EXPECT_EQ(gate.pause([] { return DeviceStatus::Busy; }), DeviceStatus::Busy);
+	// The adapter decides whether a failed stop permits resuming reads.
+	gate.resume();
+	ASSERT_TRUE(gate.acquire().owns_lock());
+	bool stopped = false;
+	gate.pause([&] { stopped = true; });
+	EXPECT_TRUE(stopped);
+	gate.requestStop();
+	gate.resume();
+	EXPECT_FALSE(gate.acquire().owns_lock());
 }
 
 } // namespace

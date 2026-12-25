@@ -18,6 +18,8 @@ static_assert(
 BuildProfile::cameraCapabilities.supportsSdkBufferLease ==
 (BuildProfile::cameraSdk == CameraSdk::HikMvs));
 static_assert(!BuildProfile::cameraCapabilities.supportsUserBuffers);
+static_assert(BuildProfile::cameraCapabilities.supportsWorkpieceIsolation ==
+	(BuildProfile::cameraSdk == CameraSdk::HikMvs));
 static_assert(
 std::is_same_v<SelectedCamera, HikMvsCamera> ==
 (BuildProfile::cameraSdk == CameraSdk::HikMvs));

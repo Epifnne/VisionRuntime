@@ -1,6 +1,6 @@
 #include "camera/device/hikrobotMvsCameraDevice.hpp"
 #include "hikrobotMvsImageRotation.hpp"
-#include "hikrobotMvsReceiveGate.hpp"
+#include "camera/cameraReceiveGate.hpp"
 
 #include "core/status.hpp"
 #include "core/tensorBuffer.hpp"
@@ -289,6 +289,7 @@ private:
 		.supportsSdkBufferLease = true,
 		.supportsUserBuffers = false,
 		.supportsHardwareTrigger = true,
+		.supportsWorkpieceIsolation = true,
 	};
 }
 
@@ -634,64 +635,69 @@ private:
 		std::uint32_t previousFrame = 0;
 		std::uint64_t sequenceNumber = 0;
 		bool hasPreviousFrame = false;
-		try {
-		{
-			// Wait for startAcquisition to publish running_ before any callback.
-			std::scoped_lock started(lifecycleMutex_);
-		}
-		while (!stopToken.stop_requested()) {
-			std::unique_lock<std::mutex> receive;
-			if (nativeTimed_) {
-				receive = receiveGate_.acquire();
-				if (!receive) {
-					break;
-				}
-			}
-			MV_FRAME_OUT sdkFrame{};
-			const auto timeout = static_cast<unsigned int>(options_.frameTimeout.count());
-			const auto status = MV_CC_GetImageBuffer(
-				device_->handle(), &sdkFrame, timeout);
-			if (status != MV_OK) {
-				if (isTimeout(status)) {
-					continue;
-				}
-				receive = {};
-				invoke(callback, core::Result<vision::Frame>::failure(
-					mvsError("MV_CC_GetImageBuffer", status)));
-				break;
-			}
-
-			const auto rawFrame = sdkFrame.stFrameInfo.nFrameNum;
-			if (!hasPreviousFrame) {
-				sequenceNumber = rawFrame;
-				hasPreviousFrame = true;
-			} else {
-				sequenceNumber += static_cast<std::uint32_t>(rawFrame - previousFrame);
-			}
-			previousFrame = rawFrame;
-
-			vision::FrameMetadata metadata;
-			metadata.sequenceNumber = sequenceNumber;
-			metadata.capturedAt = std::chrono::steady_clock::now();
-			auto frame = makeFrame(sdkFrame, metadata);
-			const bool failed = !frame;
-			if (nativeTimed_) {
+		// Keep an acquired read through error delivery too, including exceptions
+		// during frame construction. A timeout releases it without a callback.
+		std::unique_lock<std::mutex> receive;
+		auto deliver = [&](core::Result<vision::Frame> frame) noexcept {
+			if (receive) {
 				receiveGate_.deliver(std::move(receive), [&]() noexcept {
 					invoke(callback, std::move(frame));
 				});
 			} else {
 				invoke(callback, std::move(frame));
 			}
-			if (failed) {
-				break;
+		};
+		try {
+			{
+				// Wait for startAcquisition to publish running_ before any callback.
+				std::scoped_lock started(lifecycleMutex_);
 			}
-		}
+			while (!stopToken.stop_requested()) {
+				if (nativeTimed_) {
+					receive = receiveGate_.acquire();
+					if (!receive) {
+						break;
+					}
+				}
+				MV_FRAME_OUT sdkFrame{};
+				const auto timeout = static_cast<unsigned int>(options_.frameTimeout.count());
+				const auto status = MV_CC_GetImageBuffer(
+					device_->handle(), &sdkFrame, timeout);
+				if (status != MV_OK) {
+					if (isTimeout(status)) {
+						receive = {};
+						continue;
+					}
+					deliver(core::Result<vision::Frame>::failure(
+						mvsError("MV_CC_GetImageBuffer", status)));
+					break;
+				}
+
+				const auto rawFrame = sdkFrame.stFrameInfo.nFrameNum;
+				if (!hasPreviousFrame) {
+					sequenceNumber = rawFrame;
+					hasPreviousFrame = true;
+				} else {
+					sequenceNumber += static_cast<std::uint32_t>(rawFrame - previousFrame);
+				}
+				previousFrame = rawFrame;
+
+				vision::FrameMetadata metadata;
+				metadata.sequenceNumber = sequenceNumber;
+				metadata.capturedAt = std::chrono::steady_clock::now();
+				auto frame = makeFrame(sdkFrame, metadata);
+				const bool failed = !frame;
+				deliver(std::move(frame));
+				if (failed) {
+					break;
+				}
+			}
 		} catch (const std::exception& exception) {
-			invoke(callback, core::Result<vision::Frame>::failure(error(
+			deliver(core::Result<vision::Frame>::failure(error(
 				core::StatusCode::ResourceExhausted,
 				std::string("MVS acquisition failed: ") + exception.what())));
 		} catch (...) {
-			invoke(callback, core::Result<vision::Frame>::failure(error(
+			deliver(core::Result<vision::Frame>::failure(error(
 				core::StatusCode::Internal,
 				"MVS acquisition failed with an unknown exception")));
 		}
@@ -713,7 +719,7 @@ private:
 	std::shared_ptr<DeviceState> device_;
 	std::mutex waitMutex_;
 	mutable std::mutex lifecycleMutex_;
-	detail::MvsReceiveGate receiveGate_;
+	CameraReceiveGate receiveGate_;
 	std::jthread worker_;
 	std::atomic_bool running_ = false;
 	AcquisitionMode acquisitionMode_ = AcquisitionMode::Continuous;

@@ -108,10 +108,23 @@ nodes, validates the requested rate against native limits, and uses camera
 acquisition start/stop commands without tearing down leased stream buffers
 between windows. Unsupported native rates also select software timing.
 
-On MVS, closing a native window drains the active SDK read, stops exposures,
-and waits for the last frame callback to return before the next window can
-open. A callback may call `requestStop()` even while the window is closing.
-It must not wait for the window control operation to finish.
+C++ callers can set `TimedTriggerSourceOptions::requireWorkpieceIsolation`
+to require one isolated native capture window per workpiece. This requires a
+positive period. The source calls `ICameraDevice::startIsolatedTimedAcquisition`
+and propagates preparation failures without falling back to software timing.
+The default is false and preserves the fallback described above.
+
+`CameraCapabilities::supportsWorkpieceIsolation` defaults to false. An adapter
+advertising it must drain active reads and frame callbacks on close and discard
+stale buffers before reopening. The flag describes the adapter's guarantee
+when native preparation succeeds. Individual cameras or rates may still be
+unsupported. Isolation ends at callback return. It does not wait for downstream
+inference, aggregation or retained frame leases.
+
+Single-receiver adapters can use `CameraReceiveGate` to pause reads, run their
+stop command and drain the last delivery. The MVS adapter clears the SDK buffer
+and starts exposures before resuming reads on reopen. A callback may call
+`requestStop()` even during close, but must not wait for a window transition.
 
 Timed sources capture immediately by default. C++ callers can set
 `TimedTriggerSourceOptions::startPaused` to arm without exposures and use

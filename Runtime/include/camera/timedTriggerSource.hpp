@@ -9,7 +9,8 @@
 namespace visionRuntime::camera {
 
 // Positive periods prefer native camera windows, with software timing on
-// Unsupported preparation. Zero periods remain response-driven software triggers.
+// Unsupported preparation unless workpiece isolation is required. Zero
+// periods are software-only and incompatible with required isolation.
 class TimedTriggerSource final : public IFrameSource {
 public:
 	[[nodiscard]] bool failureIsTerminal(

@@ -67,3 +67,14 @@ TEST(CameraDeviceContractTest, GainSetterDefaultsToUnsupported) {
 	ASSERT_FALSE(result);
 	EXPECT_EQ(result.status().code(), core::StatusCode::Unsupported);
 }
+
+TEST(CameraDeviceContractTest, WorkpieceIsolationRequiresExplicitDeviceSupport) {
+	using namespace visionRuntime;
+	StubCameraDevice device;
+	EXPECT_FALSE(device.capabilities().supportsWorkpieceIsolation);
+	const auto result = device.startIsolatedTimedAcquisition(
+		10.0, [](core::Result<vision::Frame>) {});
+	ASSERT_FALSE(result);
+	EXPECT_EQ(result.status().code(), core::StatusCode::Unsupported);
+	EXPECT_FALSE(device.isAcquiring());
+}

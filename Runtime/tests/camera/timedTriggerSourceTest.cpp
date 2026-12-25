@@ -20,7 +20,9 @@ using namespace std::chrono_literals;
 
 class FakeTriggerCameraDevice final : public visionRuntime::camera::ICameraDevice {
 public:
-	explicit FakeTriggerCameraDevice(bool supportsSoftwareTrigger = true) {
+	explicit FakeTriggerCameraDevice(bool supportsSoftwareTrigger = true,
+		bool supportsIsolation = false) {
+		capabilities_.supportsWorkpieceIsolation = supportsIsolation;
 		capabilities_.supportsSoftwareTrigger = supportsSoftwareTrigger;
 	}
 
@@ -238,6 +240,59 @@ TEST(TimedTriggerSourceTest, PrefersNativeTimingAndSupportsReusableIdleWindows) 
 	EXPECT_EQ(camera->triggerCount, 0U);
 	EXPECT_EQ(camera->nativeWindows, (std::vector<bool>{true, false, true, false}));
 	EXPECT_FALSE(source->beginCapture());
+}
+
+TEST(TimedTriggerSourceTest, RequiredIsolationRejectsUnadvertisedNativeWindows) {
+	using namespace visionRuntime;
+	auto device = std::make_unique<FakeTriggerCameraDevice>();
+	auto* camera = device.get();
+	camera->nativeStartCode = core::StatusCode::Ok;
+	auto made = camera::TimedTriggerSource::create(std::move(device),
+		{.requireWorkpieceIsolation = true});
+	ASSERT_TRUE(made);
+	auto source = std::move(made).value();
+	auto result = source->start([](core::Result<vision::Frame>) {});
+	ASSERT_FALSE(result);
+	EXPECT_EQ(result.status().code(), core::StatusCode::Unsupported);
+	EXPECT_EQ(camera->nativeProbeCount, 0U);
+	EXPECT_EQ(camera->startCount, 0U);
+	EXPECT_FALSE(source->isRunning());
+}
+
+TEST(TimedTriggerSourceTest, RequiredIsolationNeverFallsBackAndAllowsRetry) {
+	using namespace visionRuntime;
+	auto device = std::make_unique<FakeTriggerCameraDevice>(true, true);
+	auto* camera = device.get();
+	auto made = camera::TimedTriggerSource::create(std::move(device),
+		{.triggerInterval = 100ms, .startPaused = true, .requireWorkpieceIsolation = true});
+	ASSERT_TRUE(made);
+	auto source = std::move(made).value();
+	auto result = source->start([](core::Result<vision::Frame>) {});
+	ASSERT_FALSE(result);
+	EXPECT_EQ(result.status().code(), core::StatusCode::Unsupported);
+	EXPECT_EQ(camera->nativeProbeCount, 1U);
+	EXPECT_EQ(camera->startCount, 0U);
+	EXPECT_EQ(camera->stopCount, 0U);
+	EXPECT_FALSE(source->usesCameraTiming());
+
+	camera->nativeStartCode = core::StatusCode::Ok;
+	std::size_t frames = 0;
+	ASSERT_TRUE(source->start([&](core::Result<vision::Frame> frame) {
+		if (frame) { ++frames; }
+	}));
+	EXPECT_TRUE(source->usesCameraTiming());
+	EXPECT_DOUBLE_EQ(camera->nativeFrameRate, 10.0);
+	EXPECT_TRUE(camera->nativeWindows.empty());
+	for (int window = 0; window < 2; ++window) {
+		ASSERT_TRUE(source->beginCapture());
+		camera->emitFrame();
+		ASSERT_TRUE(source->endCapture());
+	}
+	source->requestStop();
+	source->wait();
+	EXPECT_EQ(frames, 2U);
+	EXPECT_EQ(camera->nativeWindows, (std::vector<bool>{true, false, true, false}));
+	EXPECT_EQ(camera->startCount, 0U);
 }
 
 TEST(TimedTriggerSourceTest, SoftwareWindowsStopTriggersAndDrainBeforeRestart) {

@@ -95,6 +95,8 @@ struct CameraCapabilities {
 	bool supportsSdkBufferLease = false;
 	bool supportsUserBuffers = false;
 	bool supportsHardwareTrigger = false;
+	// Applies only to successfully prepared native timed windows.
+	bool supportsWorkpieceIsolation = false;
 };
 
 } // namespace visionRuntime::camera
